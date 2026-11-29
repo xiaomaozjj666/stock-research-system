@@ -25,7 +25,7 @@ npm run build:desktop          # 自动执行生产构建并生成 desktop-app\S
 npm run dev                    # 前端 http://localhost:5173，后端 http://localhost:3001
 ```
 
-依赖装好后也可双击 `desktop-app\Stock Research System.exe`（桌面程序版，推荐）或 `启动系统.bat`（传统双窗口开发脚本）。环境变量、生产构建与故障排查见 [快速开始](#快速开始) 与 [环境变量](#环境变量)。
+依赖装好后也可直接双击 `desktop-app\Stock Research System.exe` 或 `启动系统.bat`（已编译桌面端且无参数时直接打开原生桌面端；传 `--dev` 或未编译时走双窗口开发脚本）。环境变量、生产构建与故障排查见 [快速开始](#快速开始) 与 [环境变量](#环境变量)。
 
 ![深度研究报告总览](docs/screenshots/report-overview.png)
 
@@ -242,7 +242,7 @@ npm run build:desktop # 生成 desktop-app\Stock Research System.exe（可加 --
 
 双击 `desktop-app\Stock Research System.exe` 即可像独立软件一样启动：自动以生产模式（`NODE_ENV=production`、工作目录固定为 `server/` 以正确加载 `server/.env`）在独立桌面端口 `13001` 单端口同源托管前后端，并通过系统内置 WebView2 渲染完整界面——不再弹出两个黑色命令行窗口、也不占用浏览器标签页；关闭窗口时通过 Windows Job Object 自动清理后台 Node 进程。更新源码后运行 `powershell -File scripts/build-desktop.ps1 -Rebuild` 重新构建即可。
 
-传统脚本一键启动（Windows 开发模式）：双击 `启动系统.bat`。该脚本不做任何安装，只负责启动与健康等待：先检查 Node 与 `node_modules`、以及 3001/5173 端口是否被占用，随后在 `server/`（`npx tsx watch src/index.ts`，端口 3001）与 `client/`（`npx vite`，端口 5173）各开一个命令行窗口，轮询 `http://localhost:3001/api/health` 等待后端就绪（最长 90 秒；`/api/health` 在行情源暂不可达时返回 503，脚本同样视为已就绪并在页面显示降级提示），随后轮询前端端口并自动打开浏览器。后端未就绪时会明确打印「启动未完成」并以退出码 1 结束，不会把失败伪装成成功。因此**首次使用仍需先执行上面的 `npm install`**，否则 `npx tsx` / `npx vite` 会因依赖缺失而失败。
+传统脚本一键启动（Windows 开发模式 / 统一入口）：双击 `启动系统.bat`。如果本地已构建 `desktop-app\Stock Research System.exe` 且未传参数，脚本会直接启动原生桌面程序并退出；若未编译桌面端或传入参数（如 `启动系统.bat --dev`），脚本不做任何安装，先检查 Node 与 `node_modules`、以及 3001/5173 端口是否被占用，随后在 `server/`（`npx tsx watch src/index.ts`，端口 3001）与 `client/`（`npx vite`，端口 5173）各开一个命令行窗口，轮询 `http://localhost:3001/api/health` 等待后端就绪（最长 90 秒；`/api/health` 在行情源暂不可达时返回 503，脚本同样视为已就绪并在页面显示降级提示），随后轮询前端端口并自动打开浏览器。后端未就绪时会明确打印「启动未完成」并以退出码 1 结束，不会把失败伪装成成功。因此**首次开发模式使用仍需先执行上面的 `npm install`**，否则 `npx tsx` / `npx vite` 会因依赖缺失而失败。
 
 > 局域网访问：前端默认只监听回环地址。确需让同网段设备访问时，先设置 `API_AUTH_TOKEN`（否则写接口裸露），再把 `client/` 的启动命令改为 `npx vite --host`；后端默认也只绑 `127.0.0.1`，需要同时设置 `HOST=0.0.0.0`。
 
