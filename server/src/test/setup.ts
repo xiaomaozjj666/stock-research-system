@@ -8,27 +8,25 @@
  * 各测试文件自身管理的 env（WATCHLIST_FILE / PAPER_TRADING_FILE / DATA_CACHE_DIR /
  * AUDIT_LOG_FILE）会在 beforeAll 中覆盖这里的默认值，互不冲突。
  *
- * ── 为什么改用「固定目录 + 进程号」而不是 mkdtemp ──
- * 此前每个 worker 进程各建一个 `srs-test-data-XXXXXX`，且**从不清理**（注释
- * 说「交由操作系统清理」）。但 Windows 的 %TEMP% 不会自动清理，实测本机
- * 累积到 **1.4 万个**同级目录后：
- *   - `du` 这类遍历命令直接超时；
- *   - 各测试 `afterAll` 里的 `fs.rmSync(tmpDir, {recursive:true})` 变慢，
- *     auditLog.persistence / rag.corpus 相继 `Hook timed out in 60000ms`
- *     —— 表现为「单跑必绿、全量偶发红」的 flaky，且**会随时间越来越频繁**
- *     （累积量单调增长）。
- * 改成 `<固定前缀>-<pid>`：同一 worker 复用同一目录（worker 生命周期内），
- * 目录总数被 pid 数量级约束，而不是「文件数 × 轮数」。pid 复用时先清空重建，
- * 保证拿到干净目录且不与其它 worker 冲突。
+ * ── 临时目录生命周期（Vitest globalSetup 统一收口）──
+ * 正常经 Vitest 运行时，由 `scripts/vitest-global-setup.mjs` 在测试开始前创建
+ * 单次运行根目录 `%TEMP%/srs-test-run-*` 并写入 `SRS_TEST_RUN_DIR`；各 worker
+ * 把自身的 `srs-test-data-<pid>` 建在该根目录下，待测试结束、全部 worker 退出
+ * 且操作系统释放 SQLite 文件句柄后由主进程统一递归删除，彻底消除 Windows 上
+ * `%TEMP%` 无限累积 `srs-test-data-*` 目录的问题。
+ * 若在未走 `globalSetup` 的环境下直接引入本文件，则回退到 `tmpdir()` 下的
+ * `srs-test-data-<pid>`，保持向后兼容。
  */
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdirSync, rmSync } from 'node:fs';
 import { setLogLevel } from '../utils/logger.js';
 
-// pid 作后缀：worker 进程内唯一，并发 worker 之间不冲突。
+// 优先落在 globalSetup 分配的本次运行目录内（运行结束后整目录自动清理）；
+// 未设置时回退到系统 tmpdir，pid 作后缀保证并发 worker 之间不冲突。
 // Windows 上目录名不能含 ':'，故用 '-' 连接。
-const testDataDir = join(tmpdir(), `srs-test-data-${process.pid}`);
+const baseDir = process.env.SRS_TEST_RUN_DIR?.trim() || tmpdir();
+const testDataDir = join(baseDir, `srs-test-data-${process.pid}`);
 // pid 会被复用（进程退出后 pid 可能被新进程接手）。先清空再建，保证拿到干净目录。
 try {
   rmSync(testDataDir, { recursive: true, force: true, maxRetries: 0 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -37,6 +37,10 @@ function seedStaleDisk(key: string, data: unknown): void {
 afterEach(() => {
   for (const f of seededFiles) fs.rmSync(f, { force: true });
   seededFiles.length = 0;
+});
+
+afterAll(() => {
+  fs.rmSync(TEST_CACHE_DIR, { recursive: true, force: true });
 });
 
 const BOARDS_RESPONSE = {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,6 +62,9 @@ describe('loadStockMaster', () => {
     } catch {
       /* 清理失败忽略 */
     }
+  });
+  afterAll(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('磁盘缓存新鲜且格式有效时直接使用，不调用 API', async () => {

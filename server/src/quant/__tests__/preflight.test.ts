@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -17,6 +17,10 @@ beforeAll(() => {
 beforeEach(() => {
   resetPreflightCache();
   mockedFetchJson.mockReset();
+  fs.rmSync(CACHE_DIR, { recursive: true, force: true });
+});
+
+afterAll(() => {
   fs.rmSync(CACHE_DIR, { recursive: true, force: true });
 });
 

@@ -58,6 +58,7 @@ afterEach(() => {
   delete process.env.RESEARCH_DIGEST_FILE;
   delete process.env.QUANT_DIGEST_INTERVAL_HOURS;
   vi.useRealTimers();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 describe('runResearchDigest — 聚合与增量', () => {

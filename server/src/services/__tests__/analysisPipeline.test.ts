@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,18 +95,24 @@ import { fetchOHLCVData } from '../../quant/dataProvider.js';
 import { extractNewsSignal } from '../../quant/newsSignal.js';
 import { getData } from '../dataService.js';
 
+let pipelineTmpDir = '';
+
 // 强制 LLM 不可用：宿主若带有 OPENAI_API_KEY 会让 runExpertWithLLM 走真实网络（超时且结果不可控）。
 // 清空双 key 后 isLLMAvailable()=false，所有专家/仲裁自动降级到确定性的规则引擎，保证离线可跑、结果稳定。
 beforeAll(() => {
+  pipelineTmpDir = mkdtempSync(join(tmpdir(), 'srs-pipeline-'));
   vi.stubEnv('DEEPSEEK_API_KEY', '');
   vi.stubEnv('OPENAI_API_KEY', '');
   // 断点与评级台账重定向到临时目录：流水线每次运行都会写 data 阶段断点，
   // outcomeTracker 会读台账——不能让单测触碰真实 server/src/data/
-  vi.stubEnv('ANALYSIS_CHECKPOINT_DIR', join(tmpdir(), 'srs-pipeline-ck-'));
-  vi.stubEnv('OUTCOME_FILE', join(tmpdir(), 'srs-pipeline-outcomes.json'));
+  vi.stubEnv('ANALYSIS_CHECKPOINT_DIR', join(pipelineTmpDir, 'checkpoints'));
+  vi.stubEnv('OUTCOME_FILE', join(pipelineTmpDir, 'outcomes.json'));
 });
 afterAll(() => {
   vi.unstubAllEnvs();
+  if (pipelineTmpDir) {
+    rmSync(pipelineTmpDir, { recursive: true, force: true });
+  }
 });
 
 describe('runAnalysis 流水线', () => {

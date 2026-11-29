@@ -9,6 +9,7 @@ export default defineConfig({
     // 测试经 supertest 直接引用导出的 app，不应真正监听，否则进程不退出。
     // RATE_LIMIT_MAX_WATCHLIST 在测试中放大，避免批量回测端到端集成测试触发限流（429）。
     env: { NODE_ENV: 'test', RATE_LIMIT_MAX_WATCHLIST: '100' },
+    globalSetup: ['./scripts/vitest-global-setup.mjs'],
     setupFiles: ['./client/src/test/setup.ts', './server/src/test/setup.ts'],
     // 默认 hookTimeout 是 10s。本项目会在 hook 里做文件系统清理（fs.rmSync 递归删临时目录、
     // 重置语料缓存），而 Windows 上 dev 环境一次要 spawn 240+ 个 worker，磁盘 I/O 争抢下
