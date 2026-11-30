@@ -24,6 +24,7 @@ export default function MobileNav({ activeSection }: { activeSection: string }) 
   const reducedMotion = useReducedMotion();
   // 抽屉容器 id（useId 保证唯一）：供切换按钮的 aria-controls 指向
   const dropdownId = useId();
+  const navRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const firstItemRef = useRef<HTMLButtonElement>(null);
 
@@ -41,7 +42,7 @@ export default function MobileNav({ activeSection }: { activeSection: string }) 
     }
   };
 
-  // 仅在抽屉打开时绑定：Esc 关闭并归还焦点；打开即把焦点移入抽屉第一项
+  // 仅在抽屉打开时绑定：Esc 关闭并归还焦点、点击抽屉外自动收起；打开即把焦点移入抽屉第一项
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -50,13 +51,22 @@ export default function MobileNav({ activeSection }: { activeSection: string }) 
         toggleRef.current?.focus({ preventScroll: true });
       }
     };
+    const onOutsidePointer = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onOutsidePointer);
     firstItemRef.current?.focus();
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onOutsidePointer);
+    };
   }, [open]);
 
   return (
-    <div className="mobile-nav">
+    <div className="mobile-nav" ref={navRef}>
       <button
         ref={toggleRef}
         className={`mobile-nav-toggle ${open ? 'open' : ''}`}

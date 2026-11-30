@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { searchStocks } from '../api/client';
+import { isImeComposing } from '../lib/ime';
 
 interface StockSearchInputProps {
   /** 选中（或解析）出一支股票时回调，传入代码与名称 */
@@ -47,6 +48,7 @@ export default function StockSearchInput({
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 请求序号：只接受最新一次请求，防止乱序响应覆盖 */
   const seqRef = useRef(0);
@@ -215,6 +217,8 @@ export default function StockSearchInput({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // 中文/CJK 输入法选词确认回车不得误触发选中或提交
+    if (isImeComposing(e)) return;
     if (e.key === 'ArrowDown' && results.length > 0) {
       e.preventDefault();
       setActiveIndex((i) => (i + 1) % results.length);
@@ -262,7 +266,7 @@ export default function StockSearchInput({
         onBlur={handleBlur}
         role="combobox"
         aria-expanded={showList}
-        aria-controls="stock-search-input-listbox"
+        aria-controls={listboxId}
         aria-autocomplete="list"
         autoComplete="off"
         spellCheck={false}
@@ -271,12 +275,7 @@ export default function StockSearchInput({
       {searching && <span className="search-inline-spinner" aria-hidden="true" />}
 
       {showList && (
-        <div
-          className="stock-search-dropdown"
-          ref={listRef}
-          id="stock-search-input-listbox"
-          role="listbox"
-        >
+        <div className="stock-search-dropdown" ref={listRef} id={listboxId} role="listbox">
           {searching && <div className="search-status-row">正在检索「{query.trim()}」…</div>}
           {!searching &&
             results.map((s, idx) => (

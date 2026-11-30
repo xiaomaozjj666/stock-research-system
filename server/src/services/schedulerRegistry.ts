@@ -62,6 +62,8 @@ export function resetSchedulerRegistryForTests(): void {
 export interface ShutdownHandlerDeps {
   /** 包装 server.close：所有现有连接关闭后触发回调 */
   closeServer: (callback: (err?: Error) => void) => void;
+  /** 连接关闭后释放持久层资源（如关闭 SQLite 句柄，确保 WAL 干净落盘）；幂等容错 */
+  onClose?: () => void;
   /** 强制退出超时（默认 30s，避免长连接阻塞关闭）；测试可缩短 */
   forceExitTimeoutMs?: number;
   /** 退出函数（默认 process.exit）；测试注入断言用 */
@@ -72,12 +74,30 @@ export interface ShutdownHandlerDeps {
  * 生成优雅关闭处理器（SIGTERM/SIGINT/uncaughtException 共用）：
  * 1. 停全部后台调度器（关闭期间不再触发回填/写盘）；
  * 2. 等 server.close（进行中的请求完成）；
- * 3. 超时强制退出。
+ * 3. 调用 onClose 释放 SQLite 等资源；
+ * 4. 超时强制退出（强退前同样尝试释放资源）。
  * 重复信号只处理一次。
  */
 export function createShutdownHandler(deps: ShutdownHandlerDeps): (signal: string) => void {
-  const { closeServer, forceExitTimeoutMs = 30_000, exit = (code) => process.exit(code) } = deps;
+  const {
+    closeServer,
+    onClose,
+    forceExitTimeoutMs = 30_000,
+    exit = (code) => process.exit(code),
+  } = deps;
   let isShuttingDown = false;
+  let resourcesClosed = false;
+
+  function closeResourcesOnce(): void {
+    if (resourcesClosed || !onClose) return;
+    resourcesClosed = true;
+    try {
+      onClose();
+      logger.info('[Shutdown] 持久层资源已释放');
+    } catch (err) {
+      logger.warn('[Shutdown] 释放持久层资源失败', { err });
+    }
+  }
 
   return function gracefulShutdown(signal: string): void {
     if (isShuttingDown) return;
@@ -91,11 +111,13 @@ export function createShutdownHandler(deps: ShutdownHandlerDeps): (signal: strin
 
     const forceExit = setTimeout(() => {
       logger.error('[Shutdown] 30秒超时，强制关闭');
+      closeResourcesOnce();
       exit(1);
     }, forceExitTimeoutMs);
 
     closeServer((err) => {
       clearTimeout(forceExit);
+      closeResourcesOnce();
       if (err) {
         logger.error('[Shutdown] 关闭出错', { err });
         exit(1);

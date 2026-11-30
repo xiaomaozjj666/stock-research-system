@@ -53,6 +53,20 @@ process.env.SETTINGS_FILE = join(testDataDir, 'settings.json');
 process.env.RESEARCH_LIBRARY_DIR = join(testDataDir, 'research-runs');
 // 深度研究断点同理：续跑路由/服务测试若忘了各自重定向，也不该写进真实 server/data。
 process.env.RESEARCH_CHECKPOINT_DIR = join(testDataDir, 'research-checkpoints');
+// 其余所有落盘到 DATA_ROOT（或 server/src/data）的存储一并重定向到临时目录：
+// 防止路由/集成测试（如 routes.quantDateRangeGate / analyzeInFlight 等）在不显式设置
+// 对应 env 时把测试记录写进开发机真实 server/data/（factorExperiments.json / outcomes.json 等）。
+process.env.MODEL_CALIBRATION_FILE = join(testDataDir, 'modelCalibration.json');
+process.env.FACTOR_LEDGER_FILE = join(testDataDir, 'factorExperiments.json');
+process.env.HARNESS_POLICY_FILE = join(testDataDir, 'harnessPolicy.json');
+process.env.IMPROVEMENT_LEDGER_FILE = join(testDataDir, 'improvements.json');
+process.env.RESEARCH_DIGEST_FILE = join(testDataDir, 'researchDigests.json');
+process.env.QUANT_SCREENER_FILE = join(testDataDir, 'screenerLatest.json');
+process.env.ANALYSIS_CHECKPOINT_DIR = join(testDataDir, 'checkpoints');
+process.env.OUTCOME_FILE = join(testDataDir, 'outcomes.json');
+process.env.THESIS_FILE = join(testDataDir, 'theses.json');
+process.env.WATCHLIST_ALERTS_FILE = join(testDataDir, 'watchlistAlerts.json');
+process.env.MASTER_CACHE = join(testDataDir, 'stockMaster.json');
 // 基本面（年报/季度财报）缓存默认关闭：路由级集成测试逐用例 mock 其返回值，
 // 缓存会让后序用例读到前序用例的数据（与 beforeEach 的 mockReset 语义冲突）。
 // 需要验证缓存行为的测试在用例内显式把 TTL 设为正数即可。

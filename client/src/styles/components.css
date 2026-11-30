@@ -149,6 +149,17 @@ tr:hover td {
 .navbar-search input::placeholder {
   color: var(--text-muted);
 }
+.navbar-action-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.navbar-shortcut-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
 
 /* Stock Search */
 .stock-search-container {

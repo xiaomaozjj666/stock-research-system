@@ -311,6 +311,24 @@ describe('StockSelector —— 键盘操作', () => {
     fireEvent.keyDown(input(), { key: 'Enter' });
     expect(input()).toHaveAttribute('data-stock-code', '600519');
   });
+
+  it('中文 IME 组字期间回车（isComposing / keyCode=229）不误选下拉项', async () => {
+    apiMocks.searchStocks.mockResolvedValue([MT, PAYH]);
+    render(<StockSelector onAnalyze={vi.fn()} loading={false} />);
+    await typeAndWait('银行');
+    await waitFor(() => expect(options()).toHaveLength(2));
+    fireEvent.keyDown(input(), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input(), { key: 'Enter', keyCode: 229 });
+    expect(input()).toHaveAttribute('data-stock-code', '');
+    expect(input()).toHaveValue('银行');
+  });
+
+  it('搜索历史下拉的 id 与输入框 aria-controls 精确匹配（读屏关联不断链）', () => {
+    render(<StockSelector onAnalyze={vi.fn()} loading={false} />);
+    fireEvent.focus(input());
+    const listbox = screen.getByRole('listbox');
+    expect(listbox).toHaveAttribute('id', input().getAttribute('aria-controls'));
+  });
 });
 
 describe('StockSelector —— 开始分析', () => {

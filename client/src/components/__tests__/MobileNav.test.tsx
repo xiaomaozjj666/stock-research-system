@@ -181,4 +181,13 @@ describe('MobileNav 移动端目录抽屉', () => {
     expect(screen.getByRole('dialog', { name: '目录' })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /核心摘要|跟踪指标/ })).toHaveLength(2);
   });
+
+  it('点击目录抽屉外部区域自动收起抽屉', () => {
+    renderNav();
+    fireEvent.click(screen.getByRole('button', { name: '目录导航' }));
+    expect(screen.getByRole('dialog', { name: '目录' })).toBeInTheDocument();
+
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });

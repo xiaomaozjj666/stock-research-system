@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -19,8 +19,20 @@ vi.mock('../services/analysisPipeline.js', () => ({
   runAnalysis: runAnalysisMock,
 }));
 
-// 运行时数据隔离：分析完成会写研究历史与评级台账，全部重定向到临时目录
+// 运行时数据隔离：分析完成会写研究历史与评级台账，全部重定向到临时目录（保存 setup.ts 原值以便恢复）
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-stream-'));
+const OVERRIDDEN_ENV_KEYS = [
+  'HISTORY_FILE',
+  'HISTORY_DB_FILE',
+  'OUTCOME_FILE',
+  'AUDIT_LOG_FILE',
+] as const;
+const savedEnv: Record<(typeof OVERRIDDEN_ENV_KEYS)[number], string | undefined> = {
+  HISTORY_FILE: process.env.HISTORY_FILE,
+  HISTORY_DB_FILE: process.env.HISTORY_DB_FILE,
+  OUTCOME_FILE: process.env.OUTCOME_FILE,
+  AUDIT_LOG_FILE: process.env.AUDIT_LOG_FILE,
+};
 process.env.HISTORY_FILE = path.join(tmpDir, 'history.json');
 // 历史已改为 SQLite：显式重定向数据库文件（否则 setup 的公共 DB 会与本文件串数据）
 process.env.HISTORY_DB_FILE = path.join(tmpDir, 'history.db');
@@ -56,14 +68,12 @@ const sampleResult = {
 };
 
 describe('/api/analyze/stream（SSE 流式分析）', () => {
-  beforeAll(() => {
-    delete process.env.PAPER_TRADING_FILE;
-  });
-
   afterAll(() => {
     closeHistoryStore(); // 释放 SQLite 文件句柄，Windows 上才能删除临时目录
-    for (const key of ['HISTORY_FILE', 'HISTORY_DB_FILE', 'OUTCOME_FILE', 'AUDIT_LOG_FILE']) {
-      delete process.env[key];
+    for (const key of OVERRIDDEN_ENV_KEYS) {
+      const prev = savedEnv[key];
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
     }
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -20,6 +20,7 @@
  */
 
 import type { Express, Request, Response, NextFunction } from 'express';
+import { gunzipSync } from 'node:zlib';
 import { buildOpenApiDocument } from '../services/openapi.js';
 import { validateResponse, type ContractDoc } from './contractSchema.js';
 
@@ -77,13 +78,15 @@ export function withContract(inner: Express): Express {
       return (origWrite as any)(chunk, ...args);
     }) as typeof res.write;
     res.end = ((chunk: any, ...args: any[]) => {
-      if (chunk && isJson() && chunks.length === 0) chunks.push(Buffer.from(chunk));
-      const raw = Buffer.concat(chunks).toString('utf-8');
+      if (chunk && isJson() && typeof chunk !== 'function') chunks.push(Buffer.from(chunk));
       const status = res.statusCode;
-      if (raw && isJson() && status >= 200 && status < 300) {
+      if (chunks.length > 0 && isJson() && status >= 200 && status < 300) {
         const contractPath = findContractPath(req.method, req.originalUrl || req.url);
         if (contractPath) {
           try {
+            const buf = Buffer.concat(chunks);
+            const enc = String(res.getHeader('content-encoding') ?? '').toLowerCase();
+            const raw = (enc === 'gzip' ? gunzipSync(buf) : buf).toString('utf-8');
             const body = JSON.parse(raw);
             const errs = validateResponse(doc, contractPath, req.method.toLowerCase(), body);
             if (errs.length > 0) {
@@ -97,6 +100,7 @@ export function withContract(inner: Express): Express {
               };
               const out = JSON.stringify(patched);
               res.statusCode = 500;
+              res.removeHeader('content-encoding');
               res.setHeader('content-length', Buffer.byteLength(out));
               return (origEnd as any)(out, ...args);
             }
@@ -105,7 +109,7 @@ export function withContract(inner: Express): Express {
           }
         }
       }
-      return (origEnd as any)(raw.length ? raw : chunk, ...args);
+      return (origEnd as any)(chunk, ...args);
     }) as typeof res.end;
 
     inner(req, res, next);

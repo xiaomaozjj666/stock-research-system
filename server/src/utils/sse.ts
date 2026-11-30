@@ -83,7 +83,7 @@ export function createSseChannel(_req: Request, res: Response): SseChannel {
   res.flushHeaders?.();
 
   const heartbeatMs = resolveHeartbeatMs();
-  if (heartbeatMs > 0) {
+  if (heartbeatMs > 0 && !closed && !res.writableEnded && !res.destroyed) {
     heartbeatTimer = setInterval(() => {
       // 与 send/trySend 同一套"还能不能写"的判据；不能写就停表（等 close 收尾）
       if (closed || res.writableEnded || res.destroyed) {

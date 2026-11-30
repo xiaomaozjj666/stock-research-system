@@ -87,6 +87,15 @@
     flex-direction: column;
     align-items: stretch;
   }
+  .navbar-search {
+    min-width: 0;
+  }
+  .navbar-action-col {
+    align-items: stretch;
+  }
+  .navbar-shortcut-hint {
+    display: none;
+  }
   /* 桌面端 navbar 用负 margin 出血到容器外；移动端会撑出横向滚动条，改为不溢出 */
   .navbar {
     margin: 0 0 var(--space-lg);
@@ -148,5 +157,11 @@
   .quant-selected-stock,
   .batch-checkbox {
     font-size: 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  .news-metrics {
+    grid-template-columns: repeat(2, 1fr);
   }
 }

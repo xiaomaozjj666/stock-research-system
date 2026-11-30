@@ -27,6 +27,11 @@ body {
 #root {
   min-height: 100vh;
 }
+/* 键盘可见焦点环（仅限交互控件；表单输入自有 border/shadow 焦点态，避免出现双焦点环） */
+:where(button, a, [role='tab'], [tabindex]:not([tabindex='-1']), summary):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
 
 /* ===== Scrollbar ===== */
 ::-webkit-scrollbar {

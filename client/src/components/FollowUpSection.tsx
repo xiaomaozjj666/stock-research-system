@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react';
 
 import { createThesis, evaluateThesis, getTheses } from '../api/client';
 import type { ThesisRecord } from '../api/generated';
+import { isImeComposing } from '../lib/ime';
 
 interface FollowUpSectionProps {
   /** 报告生成的跟踪指标（每次分析动态生成） */
@@ -257,6 +258,7 @@ function FollowUpSection({
           value={customInput}
           onChange={(e) => setCustomInput(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === 'Enter') addCustom();
           }}
           aria-label="自定义跟踪指标输入"

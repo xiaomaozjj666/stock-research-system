@@ -14,6 +14,7 @@ import {
 import { getSupportedStocks, searchStocks } from '../services/dataService.js';
 import { runAnalysis } from '../services/analysisPipeline.js';
 import { isQueueTimeoutError } from '../utils/limitGate.js';
+import { abortOnClientClose } from '../utils/clientAbort.js';
 import { errorDetail } from '../utils/errorDetail.js';
 import logger from '../utils/logger.js';
 
@@ -175,11 +176,15 @@ router.post('/api/compare', compareLimiter, circuitBreakerGuard, async (req, res
     //
     // 注意：map 回调里同步 throw（runAnalysis 若改为同步校验）会绕过 allSettled，
     // 故统一包成 Promise.resolve().then(...)，让同步抛错也变成 rejected 结果。
+    // 断连感知：对比接口会并发拉起 2-3 套完整 8 专家研判（最多 24 次 LLM 调用），
+    // 客户端取消或关闭标签页时必须级联中止，避免继续白烧上游配额。
+    const abort = abortOnClientClose(res);
     const settled = await Promise.allSettled(
       stockCodes.map((code: string) =>
         Promise.resolve()
-          .then(() => runAnalysis(code))
+          .then(() => runAnalysis(code, undefined, { signal: abort.signal }))
           .catch((error: unknown) => {
+            if (abort.signal.aborted) throw error;
             // 失败原因只在服务端留档：响应里只给可读中文（见 toReadableFailure）
             logger.warn('对比：单只分析失败，按部分成功继续', {
               route: '/api/compare',
@@ -200,6 +205,10 @@ router.post('/api/compare', compareLimiter, circuitBreakerGuard, async (req, res
           }),
       ),
     );
+    if (abort.signal.aborted) {
+      logger.info('客户端已断开，对比分析已取消', { route: '/api/compare', stockCodes });
+      return;
+    }
 
     const stocks: unknown[] = [];
     const failures: CompareFailure[] = [];

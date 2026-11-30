@@ -353,4 +353,21 @@ describe('POST /api/compare — 2-3 只股票横向对比', () => {
       { code: '000858', error: '该股分析未完成，请稍后重试', errorCode: 'ANALYSIS_FAILED' },
     ]);
   });
+
+  it('把断连 AbortSignal 透传给每只标的的 runAnalysis（客户端断开时可级联中止在途 LLM）', async () => {
+    mocks.runAnalysis.mockImplementation((code: string) =>
+      Promise.resolve(analysisResult(code, `股票${code}`)),
+    );
+
+    const res = await request(app)
+      .post('/api/compare')
+      .send({ stockCodes: ['600519', '000858'] });
+
+    expect(res.status).toBe(200);
+    expect(mocks.runAnalysis).toHaveBeenCalledTimes(2);
+    for (const call of mocks.runAnalysis.mock.calls) {
+      expect(call[2]).toBeDefined();
+      expect((call[2] as { signal?: AbortSignal }).signal).toBeInstanceOf(AbortSignal);
+    }
+  });
 });

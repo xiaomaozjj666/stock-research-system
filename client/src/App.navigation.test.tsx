@@ -354,6 +354,15 @@ describe('App —— 全局快捷键', () => {
     });
     await waitFor(() => expect(apiMock.analyzeStockStream).toHaveBeenCalled());
   });
+
+  it('中文 IME 组字期间忽略全局快捷键（数字切页与 Ctrl+Enter）', () => {
+    okStream();
+    render(<App />);
+    fireEvent.keyDown(document, { key: '4', isComposing: true });
+    fireEvent.keyDown(document, { key: 'Enter', ctrlKey: true, keyCode: 229 });
+    expect(screen.getAllByRole('tab', { selected: true })[0].textContent).toBe('深度研究');
+    expect(apiMock.analyzeStockStream).not.toHaveBeenCalled();
+  });
 });
 
 describe('App —— 分析的进行、取消与重试', () => {
@@ -416,6 +425,39 @@ describe('App —— 分析的进行、取消与重试', () => {
     apiMock.analyzeStockStream.mockReturnValue({ done: new Promise(() => {}), cancel: vi.fn() });
     fireEvent.click(screen.getByText('发起分析'));
     expect(cancelFirst).toHaveBeenCalled();
+  });
+
+  it('取消或发起新分析后，旧流迟到的 onStage / onReconnect 回调被代际守卫丢弃', async () => {
+    let firstStage: ((s: unknown) => void) | undefined;
+    let firstReconnect: ((a: number, max: number) => void) | undefined;
+    apiMock.analyzeStockStream.mockImplementationOnce(
+      (
+        _code: string,
+        cb: (s: unknown) => void,
+        opts?: { onReconnect?: (a: number, max: number) => void },
+      ) => {
+        firstStage = cb;
+        firstReconnect = opts?.onReconnect;
+        return { done: new Promise(() => {}), cancel: vi.fn() };
+      },
+    );
+    render(<App />);
+    fireEvent.click(screen.getByText('发起分析'));
+    await screen.findByText('取消分析');
+
+    // 启动第二次分析，使第一代失效
+    apiMock.analyzeStockStream.mockReturnValueOnce({
+      done: new Promise(() => {}),
+      cancel: vi.fn(),
+    });
+    fireEvent.click(screen.getByText('发起分析'));
+
+    await act(async () => {
+      firstStage?.({ phase: 'experts', message: '来自旧流的迟到阶段' });
+      firstReconnect?.(1, 3);
+    });
+    expect(screen.queryByText(/来自旧流的迟到阶段/)).toBeNull();
+    expect(screen.queryByText(/正在第 1\/3 次重连/)).toBeNull();
   });
 
   it('分析成功后页面标题带上标的（标签页可读性）', async () => {

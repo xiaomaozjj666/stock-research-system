@@ -125,4 +125,47 @@ describe('createShutdownHandler 优雅关闭流程', () => {
     vi.advanceTimersByTime(5000); // 正常退出后 forceExit 不应再触发
     expect(exit).not.toHaveBeenCalled();
   });
+
+  it('优雅关闭在连接排干后调用 onClose（如关闭 SQLite），且仅调用一次', () => {
+    const order: string[] = [];
+    const onClose = vi.fn(() => order.push('onClose'));
+    const exit = vi.fn(() => order.push('exit'));
+    const closeServer = vi.fn((cb: (err?: Error) => void) => {
+      order.push('closeServer');
+      cb();
+    });
+    const shutdown = createShutdownHandler({ closeServer, onClose, exit });
+
+    shutdown('SIGINT');
+    expect(order).toEqual(['closeServer', 'onClose', 'exit']);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('onClose 抛错不阻断进程退出；超时强退前同样尝试执行 onClose', () => {
+    vi.useFakeTimers();
+    const throwingClose = vi.fn(() => {
+      throw new Error('sqlite close boom');
+    });
+    const exit1 = vi.fn();
+    createShutdownHandler({
+      closeServer: (cb) => cb(),
+      onClose: throwingClose,
+      exit: exit1,
+    })('SIGTERM');
+    expect(throwingClose).toHaveBeenCalledTimes(1);
+    expect(exit1).toHaveBeenCalledWith(0);
+
+    const timeoutClose = vi.fn();
+    const exit2 = vi.fn();
+    createShutdownHandler({
+      closeServer: vi.fn(),
+      onClose: timeoutClose,
+      exit: exit2,
+      forceExitTimeoutMs: 500,
+    })('SIGTERM');
+    vi.advanceTimersByTime(500);
+    expect(timeoutClose).toHaveBeenCalledTimes(1);
+    expect(exit2).toHaveBeenCalledWith(1);
+  });
 });

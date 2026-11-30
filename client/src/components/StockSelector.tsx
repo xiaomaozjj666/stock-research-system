@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { searchStocks, getStockList } from '../api/client';
+import { isImeComposing } from '../lib/ime';
 
 interface StockSelectorProps {
   onAnalyze: (code: string) => void;
@@ -60,7 +61,11 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
     setSearchHistory((prev) => {
       const filtered = prev.filter((h) => h.code !== code);
       const updated = [newItem, ...filtered].slice(0, MAX_HISTORY);
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      } catch {
+        /* 存储不可用（隐私模式/配额满）时降级内存态 */
+      }
       return updated;
     });
   }
@@ -69,7 +74,11 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
   function removeHistoryItem(code: string) {
     setSearchHistory((prev) => {
       const updated = prev.filter((h) => h.code !== code);
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      } catch {
+        /* 忽略存储异常 */
+      }
       return updated;
     });
   }
@@ -77,7 +86,11 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
   // Clear all history
   function clearHistory() {
     setSearchHistory([]);
-    localStorage.removeItem(HISTORY_KEY);
+    try {
+      localStorage.removeItem(HISTORY_KEY);
+    } catch {
+      /* 忽略存储异常 */
+    }
   }
 
   // Load hot stocks on mount
@@ -185,6 +198,8 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
   }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // 中文/CJK 输入法组字期间放行回车与方向键，避免选词确认误选下拉项
+    if (isImeComposing(e)) return;
     const options = showHistory
       ? searchHistory.map((h) => ({ code: h.code, name: h.name }))
       : searchResults;
@@ -285,7 +300,7 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
               <div
                 className="stock-search-dropdown"
                 ref={listRef}
-                id="stock-search-listbox"
+                id={HISTORY_LISTBOX_ID}
                 role="listbox"
               >
                 <div className="search-history">
@@ -387,7 +402,7 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
         {/* 快捷键提示与按钮同列：该列比左侧搜索列矮，不会撑高 sticky 导航栏
             （顶栏一旦变高，RevealSection 的 scrollMarginTop: 96 锚点偏移就会失效）。
             样式内联：本次改动不新增 index.css 规则 */}
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+        <div className="navbar-action-col">
           <button
             className="btn-primary"
             onClick={handleAnalyze}
@@ -396,9 +411,7 @@ export default function StockSelector({ onAnalyze, loading }: StockSelectorProps
           >
             {loading ? '分析中...' : '开始分析'}
           </button>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-            Ctrl+K 搜索 · Ctrl+Enter 分析
-          </span>
+          <span className="navbar-shortcut-hint">Ctrl+K 搜索 · Ctrl+Enter 分析</span>
         </div>
       </div>
     </nav>

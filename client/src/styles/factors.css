@@ -704,6 +704,10 @@
 .data-source-table .quant-panel-title {
   margin: 0 0 10px;
 }
+.data-source-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
 .data-source-table table {
   width: 100%;
   border-collapse: collapse;

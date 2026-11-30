@@ -9,34 +9,6 @@ const REACT_PKGS = new Set(['react', 'react-dom', 'react-is', 'scheduler']);
 const ECHARTS_PKGS = new Set(['echarts', 'zrender']);
 
 /**
- * 研究报告渲染组件：报告页是默认页，这组组件会被 App 静态引用，曾经全部落进
- * 入口 chunk（index 108.88 / 预算 109 kB，只剩 0.12 kB，加任何功能都会先撞这一条）。
- * 单独成块后入口只保留壳层与交互状态，报告组件作为并行预加载的静态依赖，
- * 首屏行为不变，但入口体积余量恢复到 ~45 kB，且只改报告组件时不会让入口 hash 失效。
- * 只列这组组件（不含 EChart/图表组件），避免把 echarts 运行时拖回入口。
- */
-const REPORT_COMPONENTS = new Set([
-  'ReportHeader',
-  'CoreSummary',
-  'FinancialSection',
-  'ValuationSection',
-  'ExpertOpinions',
-  'CapitalFlowSection',
-  'ScenarioSection',
-  'StrategyListSection',
-  'NewsSentimentCard',
-  'ConsensusCard',
-  'ScoringTable',
-  'ControversySection',
-  'RiskSection',
-  'ReflectionSection',
-  'FollowUpSection',
-  'MobileNav',
-  'ChatPanel',
-  'ResearchEnhance',
-]);
-
-/**
  * 从模块 id 里解析出它所属的 node_modules 包名，非第三方依赖返回 null。
  * 取最后一个 `/node_modules/`，以兼容 pnpm 虚拟 store
  * （<store>/pkg@ver/node_modules/pkg/... 这类嵌套结构）。
@@ -121,6 +93,10 @@ export default defineConfig({
     chunkSizeWarningLimit: 650,
     rollupOptions: {
       output: {
+        // ReportView 已由 App 懒加载：用 chunkFileNames 保持产物前缀为 report-[hash].js，
+        // 既对齐 check-bundle-size.mjs 的 report 预算，又避免 manualChunks 把入口共享依赖吸进 report 块
+        chunkFileNames: (chunkInfo) =>
+          chunkInfo.name === 'ReportView' ? 'assets/report-[hash].js' : 'assets/[name]-[hash].js',
         // 将第三方依赖拆分为独立 chunk，提升长期缓存命中率
         manualChunks(id) {
           const pkg = packageNameOf(id);
@@ -137,12 +113,6 @@ export default defineConfig({
             }
             // 其余第三方依赖
             return 'vendor';
-          }
-          // 应用内模块（非 node_modules）：报告组件单独成块（见 REPORT_COMPONENTS）
-          const normalizedId = id.replace(/\\/g, '/');
-          const componentMatch = /\/src\/components\/([^/]+)\.tsx$/.exec(normalizedId);
-          if (componentMatch && REPORT_COMPONENTS.has(componentMatch[1])) {
-            return 'report';
           }
           return undefined;
         },

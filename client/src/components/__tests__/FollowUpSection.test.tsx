@@ -409,4 +409,13 @@ describe('FollowUpSection 后续跟踪指标', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除自定义指标' }));
     expect(screen.queryByText('自定义指标')).toBeNull();
   });
+
+  it('中文 IME 组字期间回车不误添加半截拼音指标', () => {
+    render(<FollowUpSection data={DATA} stockCode="600519" />);
+    const input = screen.getByLabelText('自定义跟踪指标输入');
+    fireEvent.change(input, { target: { value: 'maotai' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(screen.queryByText('maotai')).toBeNull();
+  });
 });

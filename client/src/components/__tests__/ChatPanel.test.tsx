@@ -197,4 +197,49 @@ describe('ChatPanel 未覆盖分支（覆盖率补强）', () => {
       expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
     });
   });
+
+  it('中文 IME 组字期间回车（isComposing / keyCode=229）不误触发发送', () => {
+    vi.mocked(chatWithAgentStream).mockClear();
+    render(<ChatPanel />);
+    const ta = screen.getByLabelText('对话输入') as HTMLTextAreaElement;
+    fireEvent.change(ta, { target: { value: 'guizhoumaotai' } });
+
+    fireEvent.keyDown(ta, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(ta, { key: 'Enter', keyCode: 229 });
+
+    expect(chatWithAgentStream).not.toHaveBeenCalled();
+    expect(ta.value).toBe('guizhoumaotai');
+  });
+
+  it('navigator.clipboard 不可用时复制按钮自动降级 execCommand("copy") 并显示已复制', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+
+    render(<ChatPanel />);
+    fireEvent.change(screen.getByLabelText('对话输入'), { target: { value: '分析 600519' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(screen.getByText('这是回复')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    expect(await screen.findByRole('button', { name: '已复制 ✓' })).toBeInTheDocument();
+    expect(execCommand).toHaveBeenCalledWith('copy');
+  });
+
+  it('清空对话时同步重置已展开的证据状态，新消息不会错误自动展开', async () => {
+    render(<ChatPanel />);
+    const ta = screen.getByLabelText('对话输入');
+    fireEvent.change(ta, { target: { value: '第一问' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(screen.getByText('这是回复')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /证据 1 条/ }));
+    expect(screen.getByText('证据内容片段')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '清空' }));
+    fireEvent.change(ta, { target: { value: '第二问' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(screen.getByText('这是回复')).toBeInTheDocument());
+    expect(screen.queryByText('证据内容片段')).not.toBeInTheDocument();
+  });
 });

@@ -17,6 +17,7 @@
    数据缺失。右侧内阴影是常见且零副作用的滑动暗示（不改变滚动与布局）。 */
 @media (max-width: 768px) {
   .finance-table-wrap,
+  .data-source-table-wrap,
   .comparison-table-wrap,
   .watchlist-table-wrap,
   .batch-table-wrap,

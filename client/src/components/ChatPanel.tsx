@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect, type KeyboardEvent } from 'react';
+// 研究助手样式按路由懒加载：index.css 不再全局引入，首屏不再下载只有本页用到的规则
+import '../styles/chat.css';
 import {
   AnalysisCancelledError,
   chatWithAgent,
@@ -7,6 +9,8 @@ import {
   type ChatStreamEvent,
   type ChatTurn,
 } from '../api/client';
+import { copyText } from '../lib/clipboard';
+import { isImeComposing } from '../lib/ime';
 import ResearchEnhance from './ResearchEnhance';
 
 interface UIMessage extends ChatTurn {
@@ -33,17 +37,22 @@ export default function ChatPanel() {
   const [stage, setStage] = useState<string | null>(null);
   const [openEvidence, setOpenEvidence] = useState<Record<number, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   /** 在途流式对话的取消函数（卸载时中断，防止内存泄漏与无效 setState） */
   const streamCancelRef = useRef<(() => void) | null>(null);
-  // 会话级记忆 ID：持久化到 localStorage，第二轮提问无需重复股票代码
+  // 会话级记忆 ID：持久化到 localStorage，第二轮提问无需重复股票代码（隐私模式降级内存态）
   const [sessionId] = useState<string>(() => {
     const KEY = 'srs-session-id';
-    let v = localStorage.getItem(KEY);
-    if (!v) {
-      v = 'sess-' + Math.random().toString(36).slice(2, 10);
-      localStorage.setItem(KEY, v);
+    try {
+      let v = localStorage.getItem(KEY);
+      if (!v) {
+        v = 'sess-' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem(KEY, v);
+      }
+      return v;
+    } catch {
+      return 'sess-' + Math.random().toString(36).slice(2, 10);
     }
-    return v;
   });
   const [showEnhance, setShowEnhance] = useState(false);
   /** 最近复制的消息索引（短暂显示"已复制"反馈） */
@@ -57,25 +66,36 @@ export default function ChatPanel() {
     }
   }, [messages, loading, stage]);
 
-  // 卸载时取消在途流式连接
-  useEffect(() => () => streamCancelRef.current?.(), []);
-
   /** 停止生成：流式路径走 SSE cancel；非流式回退路径走 AbortSignal */
   const abortRef = useRef<AbortController | null>(null);
+
+  // 卸载时取消在途流式与非流式回退连接，并清理复制提示定时器
+  useEffect(
+    () => () => {
+      streamCancelRef.current?.();
+      abortRef.current?.abort();
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
   function handleStop() {
     streamCancelRef.current?.();
     abortRef.current?.abort();
   }
 
   async function copyMessage(content: string, idx: number) {
-    try {
-      await navigator.clipboard.writeText(content);
-      setCopiedIdx(idx);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopiedIdx(null), 1500);
-    } catch {
-      /* 剪贴板不可用（非安全上下文等）时静默 */
-    }
+    const ok = await copyText(content);
+    if (!ok) return;
+    setCopiedIdx(idx);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedIdx(null);
+    }, 1500);
   }
 
   async function send(text: string) {
@@ -87,6 +107,7 @@ export default function ChatPanel() {
     const userMsg: UIMessage = { role: 'user', content };
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    if (textareaRef.current) textareaRef.current.style.height = '';
     setLoading(true);
     setStage('连接中…');
 
@@ -158,6 +179,8 @@ export default function ChatPanel() {
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    // 中文/CJK 输入法选词确认回车不得误触发发送
+    if (isImeComposing(e)) return;
     // 主流聊天交互：Enter 发送、Shift+Enter 换行
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -175,7 +198,11 @@ export default function ChatPanel() {
               <button
                 className="btn-ghost chat-clear"
                 title="清空当前对话（服务端会话记忆保留）"
-                onClick={() => setMessages([])}
+                onClick={() => {
+                  setMessages([]);
+                  setOpenEvidence({});
+                  setCopiedIdx(null);
+                }}
               >
                 清空
               </button>
@@ -349,6 +376,7 @@ export default function ChatPanel() {
 
       <div className="chat-input-area">
         <textarea
+          ref={textareaRef}
           aria-label="对话输入"
           className="chat-input"
           placeholder="输入研究需求，如「分析贵州茅台未来半年估值空间」…"

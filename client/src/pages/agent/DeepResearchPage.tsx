@@ -12,6 +12,7 @@ import {
   type DeepResearchRunSummary,
 } from '../../api/client';
 import { useToast } from '../../components/Toast';
+import { isImeComposing } from '../../lib/ime';
 import { downloadMarkdown } from '../../utils/reportExport';
 
 /**
@@ -358,6 +359,7 @@ export default function DeepResearchPage() {
           disabled={running}
           // Ctrl/⌘+Enter 直接开跑：与全站「Ctrl+Enter 发起分析」的手感一致
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !running) {
               e.preventDefault();
               handleRun();

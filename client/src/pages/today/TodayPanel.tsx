@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import '../../styles/alerts.css';
 import {
   fetchHistoryList,
@@ -84,8 +84,10 @@ export default function TodayPanel() {
    * 全都被报成「后端没启动」，把用户引向完全错误的排查方向。
    */
   const [failed, setFailed] = useState<Record<string, unknown>>({});
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     const failedParts: Record<string, unknown> = {};
 
@@ -96,6 +98,7 @@ export default function TodayPanel() {
       getWatchlist(),
       fetchHistoryList(50),
     ]);
+    if (seq !== loadSeqRef.current) return;
 
     if (alertsRes.status === 'fulfilled') setAlerts(alertsRes.value);
     else {
@@ -149,6 +152,10 @@ export default function TodayPanel() {
 
   useEffect(() => {
     void load();
+    return () => {
+      // 卸载时使在途刷新失效，防止切走 tab 后对已卸载组件写入状态
+      loadSeqRef.current += 1;
+    };
   }, [load]);
 
   // 类型直接来自契约，无需断言（见上方 AlertItem 别名的说明）

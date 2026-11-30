@@ -384,4 +384,28 @@ describe('StockSearchInput —— 外点击 / 操作按钮 / 无障碍', () => {
     const listbox = await screen.findByRole('listbox');
     expect(listbox).toHaveAttribute('id', input.getAttribute('aria-controls'));
   });
+
+  it('中文 IME 组字期间回车不误触发选中或提交', () => {
+    const onSelect = vi.fn();
+    render(<StockSearchInput onSelect={onSelect} />);
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: '600519' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('多个并存实例的 aria-controls 各自唯一（不重复 id）', () => {
+    render(
+      <>
+        <StockSearchInput onSelect={vi.fn()} ariaLabel="标的A" />
+        <StockSearchInput onSelect={vi.fn()} ariaLabel="标的B" />
+      </>,
+    );
+    const idA = screen.getByRole('combobox', { name: '标的A' }).getAttribute('aria-controls');
+    const idB = screen.getByRole('combobox', { name: '标的B' }).getAttribute('aria-controls');
+    expect(idA).toBeTruthy();
+    expect(idB).toBeTruthy();
+    expect(idA).not.toBe(idB);
+  });
 });

@@ -308,4 +308,13 @@ describe('createSseChannel 心跳', () => {
 
     expect(() => vi.advanceTimersByTime(DEFAULT_HEARTBEAT_MS * 3)).not.toThrow();
   });
+
+  it('建通道时响应已结束/销毁：不启动心跳定时器（零空转）', () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const ended = fakeRes({ writableEnded: true });
+    createSseChannel({} as Request, ended.res);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
+  });
 });

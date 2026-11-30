@@ -4,13 +4,14 @@
  */
 import cors from 'cors';
 import 'dotenv/config';
-import express, { type NextFunction, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import * as fs from 'fs';
 import helmet from 'helmet';
 import * as path from 'path';
 import { startQuantCachePruner, stopQuantCachePruner } from './quant/quantCache.js';
 import { startDigestScheduler, stopDigestScheduler } from './quant/researchDigest.js';
 import { fetchFinancialData } from './services/dataFetcher.js';
+import { closeHistoryStore } from './services/historyService.js';
 import {
   startImprovementScheduler,
   stopImprovementScheduler,
@@ -22,6 +23,7 @@ import { createShutdownHandler, registerScheduler } from './services/schedulerRe
 import { loadStockMaster } from './services/stockMaster.js';
 import { configureTracer, expressTracerMiddleware } from './services/telemetry.js';
 import { registerFundamentalFetchers } from './shared/fundamentalFetchers.js';
+import { compressionMiddleware } from './utils/compression.js';
 import { getEnv, loadEnv } from './utils/env.js';
 import { errorDetail } from './utils/errorDetail.js';
 import logger from './utils/logger.js';
@@ -160,6 +162,9 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// === HTTP GZip 响应压缩（零第三方依赖；自动绕过 SSE text/event-stream 与 <1KB 响应） ===
+app.use(compressionMiddleware());
+
 // === 请求体大小限制：防止 DoS ===
 // 默认 100kb 覆盖所有路由，**唯一例外是 /api/ingest**：它收的是 PDF（pdfBase64），
 // 真实研报动辄几百 KB~数 MB，base64 还要再膨胀约 1/3，100kb 会让该接口的上传
@@ -247,24 +252,56 @@ app.use(improvementRouter);
 app.use(researchRouter);
 app.use(settingsRouter);
 
+/** Vite 内容哈希产物（如 assets/index-Brng24V1.js）：文件名随内容变，可永久强缓存 */
+const HASHED_ASSET_RE = /^assets\/.+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/i;
+
+/**
+ * 计算静态资源的 Cache-Control 策略：
+ * - 带内容哈希的 `/assets/*`：`public, max-age=31536000, immutable`（1 年不可变缓存）
+ * - HTML 入口：`no-cache`（每次协商 ETag，发布新构建立即生效）
+ * - 其他根目录未哈希静态文件（favicon/robots 等）：短缓存，绝不标 `immutable`
+ */
+export function staticCacheControlForPath(filePath: string, distDir: string): string {
+  const rel = path.relative(distDir, filePath).replace(/\\/g, '/');
+  if (rel.toLowerCase().endsWith('.html')) return 'no-cache';
+  if (HASHED_ASSET_RE.test(rel)) return 'public, max-age=31536000, immutable';
+  return 'public, max-age=3600';
+}
+
+/**
+ * 挂载生产 SPA 静态托管（独立导出以便单测直接验证缓存头与缺失 chunk 404）：
+ * - `/assets/*` 带 8 位内容哈希发 `immutable`，未哈希根文件不发 `immutable`；
+ * - SPA 回退仅匹配非 `/api`、非 `/assets` 的 GET 请求，发 `Cache-Control: no-cache`；
+ * - 缺失的 `/assets/*` 走 404（不再错返回 `index.html` 导致浏览器报 MIME 错）。
+ */
+export function mountSpaStatic(targetApp: Express, distDir: string): void {
+  targetApp.use(
+    express.static(distDir, {
+      index: false, // SPA 回退交给下面的 fallback，避免 / 直接命中 index.html 丢失路由
+      setHeaders: (res, filePath) => {
+        res.setHeader('Cache-Control', staticCacheControlForPath(filePath, distDir));
+      },
+    }),
+  );
+  // SPA 路由回退：非 /api 且非 /assets 开头的 GET 一律返回 index.html（前端为客户端渲染）
+  // 注意：裸 /api 与 /assets（无子路径）同样排除，避免缺失静态 chunk 返回 text/html
+  targetApp.get(
+    /^\/(?!(?:api|assets)(?:\/|$)).*/,
+    (_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distDir, 'index.html'), (err) => {
+        if (err) next(err);
+      });
+    },
+  );
+}
+
 // === 生产环境 SPA 静态托管：让单容器同时服务前端页面与 API（同源，无 CORS 依赖） ===
 // 仅当 ../client/dist 存在（即已执行 npm run build）且为生产环境时启用；
 // 开发环境仍走 Vite dev server（5173）+ 本服务 API（3001）双进程模式。
 const CLIENT_DIST = path.join(import.meta.dirname, '..', '..', 'client', 'dist');
 if (process.env.NODE_ENV === 'production' && fs.existsSync(CLIENT_DIST)) {
-  // 静态资源：html/js/css/图片等，带 ETag 与长缓存友好头
-  app.use(
-    express.static(CLIENT_DIST, {
-      index: false, // SPA 回退交给下面的 fallback，避免 / 直接命中 index.html 丢失路由
-    }),
-  );
-  // SPA 路由回退：非 /api 开头的 GET 一律返回 index.html（前端为客户端渲染）
-  // 注意：裸 /api（无子路径）也必须走 404，避免返回 HTML（(?!api(?:\/|$)) 同时排除 /api 与 /api/...）
-  app.get(/^\/(?!api(?:\/|$)).*/, (_req: Request, res: Response, next: NextFunction) => {
-    res.sendFile(path.join(CLIENT_DIST, 'index.html'), (err) => {
-      if (err) next(err);
-    });
-  });
+  mountSpaStatic(app, CLIENT_DIST);
 }
 
 // === 404 兜底 ===
@@ -373,9 +410,10 @@ if (process.env.NODE_ENV !== 'test') {
     registerScheduler('improvementScheduler', stopImprovementScheduler);
   });
 
-  // === Graceful Shutdown：停全部调度器 → 等连接关闭 → 超时强退（可单测，见 registry） ===
+  // === Graceful Shutdown：停全部调度器 → 等连接关闭 → 关 SQLite → 超时强退（可单测，见 registry） ===
   const gracefulShutdown = createShutdownHandler({
     closeServer: (callback) => server.close(callback),
+    onClose: () => closeHistoryStore(),
   });
 
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

@@ -143,3 +143,15 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+@media (max-width: 640px) {
+  .history-page {
+    padding: 16px 8px 48px;
+  }
+  .history-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .history-actions {
+    justify-content: flex-end;
+  }
+}

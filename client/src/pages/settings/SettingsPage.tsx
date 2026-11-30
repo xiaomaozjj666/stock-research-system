@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import '../../styles/settings.css';
 import {
   fetchSettings,
@@ -43,6 +43,7 @@ export default function SettingsPage() {
   const [urlInput, setUrlInput] = useState('');
   const [timeoutInput, setTimeoutInput] = useState('3000');
   const [maxItemsInput, setMaxItemsInput] = useState('2000');
+  const loadSeqRef = useRef(0);
 
   const applyData = useCallback((next: SettingsResponse) => {
     setData(next);
@@ -52,19 +53,26 @@ export default function SettingsPage() {
   }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
-      applyData(await fetchSettings());
+      const next = await fetchSettings();
+      if (seq !== loadSeqRef.current) return;
+      applyData(next);
     } catch (error: unknown) {
+      if (seq !== loadSeqRef.current) return;
       setLoadError(normalizeApiError(error, '设置读取失败').message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [applyData]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [load]);
 
   const handleSave = useCallback(

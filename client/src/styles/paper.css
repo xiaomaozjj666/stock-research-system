@@ -54,8 +54,11 @@
 }
 .paper-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   gap: 16px;
+}
+.paper-grid > * {
+  min-width: 0;
 }
 .paper-card-title {
   margin: 0 0 12px;
@@ -87,6 +90,8 @@
 }
 .paper-field input,
 .paper-field select {
+  width: 100%;
+  min-width: 0;
   background: var(--bg-input);
   border: 1px solid var(--border-default);
   color: var(--text-primary);
@@ -111,6 +116,7 @@
 }
 .paper-close-row input {
   flex: 1 1 120px;
+  min-width: 0;
   background: var(--bg-input);
   border: 1px solid var(--border-default);
   color: var(--text-primary);
@@ -135,4 +141,9 @@
   color: var(--text-muted);
   font-size: 13px;
   margin: 8px 0;
+}
+@media (max-width: 640px) {
+  .paper-page {
+    padding: 16px 8px 48px;
+  }
 }

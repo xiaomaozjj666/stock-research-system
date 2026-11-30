@@ -103,7 +103,8 @@
   transition: border-color var(--duration-fast);
 }
 .settings-field input:focus {
-  border-color: var(--border-hover);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--accent-dim);
 }
 .settings-actions {
   display: flex;
