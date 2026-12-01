@@ -1,9 +1,78 @@
-import type { BacktestResult, StrategyConfig, AuditReport } from '../types.js';
+import type {
+  BacktestResult,
+  StrategyConfig,
+  AuditReport,
+  OverfitAudit,
+  OverfitWalkForwardSummary,
+} from '../types.js';
+import type { WalkForwardReport } from '../walkForward.js';
+
+/** 可选的样本外与统计显著性审计输入（传入时附加 OOS/PSR 检项与 overfitAudit） */
+export interface BacktestAuditExtra {
+  walkForward?: WalkForwardReport;
+  psr?: number;
+  dsr?: number;
+  trials?: number;
+}
+
+const DEFAULT_TRIALS = 3;
+
+function round2(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  const r = Math.round(v * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function round4(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  const r = Math.round(v * 10000) / 10000;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function normalizeWalkForward(wf: WalkForwardReport): OverfitWalkForwardSummary {
+  return {
+    folds: wf.folds.map((f) => ({
+      index: f.index,
+      train: {
+        start: f.train.start,
+        end: f.train.end,
+        sharpeRatio: round2(f.train.sharpeRatio),
+        totalReturn: round2(f.train.totalReturn),
+        maxDrawdown: round2(f.train.maxDrawdown),
+      },
+      test: {
+        start: f.test.start,
+        end: f.test.end,
+        sharpeRatio: round2(f.test.sharpeRatio),
+        totalReturn: round2(f.test.totalReturn),
+        maxDrawdown: round2(f.test.maxDrawdown),
+      },
+    })),
+    avgTrainSharpe: round2(wf.avgTrainSharpe),
+    avgTestSharpe: round2(wf.avgTestSharpe),
+    oosRatio: round2(wf.oosRatio),
+    stable: wf.stable,
+    insufficient: wf.insufficient,
+  };
+}
+
+function elevateRisk(
+  current: 'low' | 'medium' | 'high',
+  target: 'medium' | 'high',
+): 'low' | 'medium' | 'high' {
+  if (current === 'high' || target === 'high') return 'high';
+  return 'medium';
+}
 
 /**
  * 回测审计Agent - 回测结果审计（纯函数）
+ * 第三参数可选，保留所有既有双参调用方的逐字兼容行为。
  */
-export function backtestAuditor(backtest: BacktestResult, strategy: StrategyConfig): AuditReport {
+export function backtestAuditor(
+  backtest: BacktestResult,
+  strategy: StrategyConfig,
+  extra?: BacktestAuditExtra,
+): AuditReport {
   const checks: AuditReport['checks'] = [];
   const issues: string[] = [];
   let score = 100;
@@ -50,17 +119,63 @@ export function backtestAuditor(backtest: BacktestResult, strategy: StrategyConf
     issues.push(reliabilityCheck.check.detail);
   }
 
+  let overfittingRisk: 'low' | 'medium' | 'high' = overfitCheck.check.passed
+    ? 'low'
+    : overfitCheck.check.severity === 'critical'
+      ? 'high'
+      : 'medium';
+
+  // --- 6 & 7. 样本外 Walk-Forward 稳健性与 PSR/DSR 统计显著性（仅传入 extra 时启用） ---
+  let overfitAudit: OverfitAudit | undefined;
+  if (extra) {
+    const trials =
+      typeof extra.trials === 'number' && Number.isFinite(extra.trials) && extra.trials >= 1
+        ? Math.round(extra.trials)
+        : DEFAULT_TRIALS;
+    const hasPsr = typeof extra.psr === 'number' && Number.isFinite(extra.psr);
+    const hasDsr = typeof extra.dsr === 'number' && Number.isFinite(extra.dsr);
+
+    if (extra.walkForward) {
+      const wfCheck = checkWalkForwardStability(extra.walkForward);
+      checks.push(wfCheck.check);
+      if (!wfCheck.check.passed) {
+        score -= wfCheck.penalty;
+        issues.push(wfCheck.check.detail);
+        overfittingRisk = elevateRisk(
+          overfittingRisk,
+          wfCheck.check.severity === 'critical' || overfittingRisk === 'medium' ? 'high' : 'medium',
+        );
+      }
+    }
+
+    if (hasPsr) {
+      const psrCheck = checkProbabilisticSharpe(
+        extra.psr as number,
+        hasDsr ? extra.dsr : undefined,
+        trials,
+      );
+      checks.push(psrCheck.check);
+      if (!psrCheck.check.passed) {
+        score -= psrCheck.penalty;
+        issues.push(psrCheck.check.detail);
+        overfittingRisk = elevateRisk(overfittingRisk, 'medium');
+      }
+    }
+
+    overfitAudit = {
+      psr: hasPsr ? round4(extra.psr as number) : null,
+      dsr: hasDsr ? round4(extra.dsr as number) : null,
+      trials,
+      ...(extra.walkForward ? { walkForward: normalizeWalkForward(extra.walkForward) } : {}),
+    };
+  }
+
   score = Math.max(0, score);
 
   // 确定风险等级
   const futureFunctionRisk = futureCheck.check.passed
     ? 'low'
     : futureCheck.check.severity === 'critical'
-      ? 'high'
-      : 'medium';
-  const overfittingRisk = overfitCheck.check.passed
-    ? 'low'
-    : overfitCheck.check.severity === 'critical'
       ? 'high'
       : 'medium';
   const survivorshipBias = survivorCheck.check.passed ? 'low' : 'medium';
@@ -85,6 +200,7 @@ export function backtestAuditor(backtest: BacktestResult, strategy: StrategyConf
     checks,
     issues,
     reliability,
+    ...(overfitAudit ? { overfitAudit } : {}),
   };
 }
 
@@ -243,5 +359,59 @@ function checkStatisticalReliability(backtest: BacktestResult, strategy: Strateg
           : 'info') as 'warning' | 'info',
     },
     penalty: !enoughTrades && !longEnough ? 15 : !enoughTrades || !longEnough ? 8 : 0,
+  };
+}
+
+function checkWalkForwardStability(wf: WalkForwardReport) {
+  if (wf.insufficient) {
+    return {
+      check: {
+        name: '样本外 Walk-Forward 稳健性',
+        passed: true,
+        detail: '历史行情不足 160 个交易日，暂无法切分 Walk-Forward 样本外滚动窗口（不计扣分）',
+        severity: 'info' as const,
+      },
+      penalty: 0,
+    };
+  }
+  if (wf.stable) {
+    return {
+      check: {
+        name: '样本外 Walk-Forward 稳健性',
+        passed: true,
+        detail: `Walk-Forward ${wf.folds.length} 折样本外稳健：OOS/IS 夏普比 ${wf.oosRatio.toFixed(2)}（IS ${wf.avgTrainSharpe.toFixed(2)} → OOS ${wf.avgTestSharpe.toFixed(2)}）`,
+        severity: 'info' as const,
+      },
+      penalty: 0,
+    };
+  }
+  const severe = wf.oosRatio < 0.25;
+  return {
+    check: {
+      name: '样本外 Walk-Forward 稳健性',
+      passed: false,
+      detail: `Walk-Forward ${wf.folds.length} 折样本外表现退化：OOS/IS 夏普比 ${wf.oosRatio.toFixed(2)}（IS ${wf.avgTrainSharpe.toFixed(2)} → OOS ${wf.avgTestSharpe.toFixed(2)}），疑似过拟合`,
+      severity: (severe ? 'critical' : 'warning') as 'critical' | 'warning',
+    },
+    penalty: severe ? 20 : 15,
+  };
+}
+
+function checkProbabilisticSharpe(psr: number, dsr: number | undefined, trials: number) {
+  const passed = psr >= 0.8;
+  const dsrSuffix =
+    typeof dsr === 'number' && Number.isFinite(dsr)
+      ? `，DSR=${(dsr * 100).toFixed(1)}%（N=${trials}）`
+      : '';
+  return {
+    check: {
+      name: '统计显著性 (PSR)',
+      passed,
+      detail: passed
+        ? `PSR=${(psr * 100).toFixed(1)}%${dsrSuffix}，观察到的夏普比率具备统计显著性`
+        : `PSR=${(psr * 100).toFixed(1)}% < 80%${dsrSuffix}，夏普比率可能受随机噪声影响，统计显著性偏低`,
+      severity: (passed ? 'info' : 'warning') as 'info' | 'warning',
+    },
+    penalty: passed ? 0 : 10,
   };
 }

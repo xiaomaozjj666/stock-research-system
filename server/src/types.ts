@@ -155,6 +155,8 @@ export interface ControversyPoint {
   bearishView: string;
   arbitration: string;
   confidence: number;
+  /** 反转触发条件：若该具体指标或事件发生，将推翻当前仲裁结论 */
+  flipCondition?: string;
 }
 
 // 评分详情

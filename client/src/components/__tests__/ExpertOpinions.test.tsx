@@ -315,3 +315,133 @@ describe('ExpertOpinions —— 关键要点', () => {
     expect(screen.getByText('订单能见度延长至两个季度')).toBeInTheDocument();
   });
 });
+
+describe('ExpertOpinions —— 多空计分板、异议警示与可筛选证据矩阵', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('计分板展示多空票数、净倾向、分歧档位、证据类型统计及高置信少数派风险警示', () => {
+    renderList([
+      makeOpinion({
+        expert: '基本面专家',
+        overallSentiment: 'bullish',
+        confidence: 80,
+        arguments: [
+          makeArgument({
+            text: '现金流强劲',
+            type: 'support',
+            evidenceType: 'fact',
+            confidence: 85,
+          }),
+        ],
+      }),
+      makeOpinion({
+        expert: '行业专家',
+        overallSentiment: 'bullish',
+        confidence: 80,
+        arguments: [
+          makeArgument({
+            text: '行业扩张',
+            type: 'support',
+            evidenceType: 'inference',
+            confidence: 60,
+          }),
+        ],
+      }),
+      makeOpinion({
+        expert: '估值专家',
+        overallSentiment: 'bullish',
+        confidence: 80,
+        arguments: [
+          makeArgument({
+            text: '估值有上行弹性',
+            type: 'support',
+            evidenceType: 'hypothesis',
+            confidence: 75,
+          }),
+        ],
+      }),
+      makeOpinion({
+        expert: '风险控制专家',
+        overallSentiment: 'bearish',
+        confidence: 82,
+        arguments: [
+          makeArgument({
+            text: '存货周转放缓',
+            type: 'oppose',
+            evidenceType: 'fact',
+            confidence: 84,
+          }),
+        ],
+      }),
+    ]);
+
+    expect(screen.getByText('看多 3')).toBeInTheDocument();
+    expect(screen.getByText('中性 0')).toBeInTheDocument();
+    expect(screen.getByText('看空 1')).toBeInTheDocument();
+    expect(screen.getByText('净倾向 +49')).toBeInTheDocument();
+    expect(screen.getByText('轻度分歧')).toBeInTheDocument();
+    expect(screen.getByText(/看多论据\(3\)：事实 1 \/ 推演 1 \/ 假设 1/)).toBeInTheDocument();
+    expect(screen.getByText(/看空论据\(1\)：事实 1 \/ 推演 0 \/ 假设 0/)).toBeInTheDocument();
+    expect(screen.getByText('高置信少数派异议警示：')).toBeInTheDocument();
+    expect(
+      screen.getByText(/风险控制专家（看空 82%·风控\/估值关键席位）：存货周转放缓/),
+    ).toBeInTheDocument();
+  });
+
+  it('点击「多空证据矩阵」展开并排视图，支持按「全部 / 仅事实 / 高置信≥70」筛选', () => {
+    const { container } = renderList([
+      makeOpinion({
+        expert: '基本面专家',
+        overallSentiment: 'bullish',
+        confidence: 80,
+        arguments: [
+          makeArgument({ text: '事实看多', type: 'support', evidenceType: 'fact', confidence: 60 }),
+          makeArgument({
+            text: '推演高置信',
+            type: 'support',
+            evidenceType: 'inference',
+            confidence: 88,
+          }),
+        ],
+      }),
+      makeOpinion({
+        expert: '风控专家',
+        overallSentiment: 'bearish',
+        confidence: 75,
+        arguments: [
+          makeArgument({
+            text: '假设看空',
+            type: 'oppose',
+            evidenceType: 'hypothesis',
+            confidence: 55,
+          }),
+        ],
+      }),
+    ]);
+
+    const toggle = screen.getByRole('button', { name: '多空证据矩阵' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(container.querySelector('.debate-matrix')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(container.querySelectorAll('.debate-arg-card.bull')).toHaveLength(2);
+    expect(container.querySelectorAll('.debate-arg-card.bear')).toHaveLength(1);
+
+    // 仅事实：看多剩 1 条，看空为空态
+    fireEvent.click(screen.getByRole('button', { name: '仅事实' }));
+    expect(container.querySelectorAll('.debate-arg-card.bull')).toHaveLength(1);
+    expect(screen.getByText('当前筛选条件下无看空论据')).toBeInTheDocument();
+
+    // 高置信≥70：看多剩 1 条（88%），看空为空态
+    fireEvent.click(screen.getByRole('button', { name: '高置信≥70' }));
+    expect(container.querySelectorAll('.debate-arg-card.bull')).toHaveLength(1);
+    expect(container.querySelector('.debate-arg-card.bull')).toHaveTextContent('推演高置信');
+
+    // 收起矩阵
+    fireEvent.click(screen.getByRole('button', { name: '收起多空矩阵' }));
+    expect(container.querySelector('.debate-matrix')).toBeNull();
+  });
+});

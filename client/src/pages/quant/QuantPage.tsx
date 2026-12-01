@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { lazy, Suspense, useState, useRef, useCallback, useEffect } from 'react';
 import StrategyInput from './StrategyInput';
 import BacktestChart from './BacktestChart';
 import DataQualityPanel from './DataQualityPanel';
@@ -16,6 +16,9 @@ import { AnalysisCancelledError, runQuantAnalysis } from '../../api/client';
 import { signCls } from '../../lib/colors';
 import { useToast } from '../../components/Toast';
 import type { StrategyConfig, QuantResearchReport, NewsItem } from './types';
+
+// 诊断面板独立拆块懒加载：不增加 QuantPage 与首屏体积
+const TearsheetPanel = lazy(() => import('./TearsheetPanel'));
 
 /** 含最新消息回测 vs 不含新闻基准回测 的对比 */
 function NewsBacktestCompare({
@@ -378,6 +381,11 @@ export default function QuantPage() {
                 </>
               )}
               <BacktestChart data={report.backtest} />
+              {report.backtest.tearsheet && (
+                <Suspense fallback={null}>
+                  <TearsheetPanel data={report.backtest} />
+                </Suspense>
+              )}
               <DataQualityPanel data={report.dataQuality} />
               <AuditPanel data={report.audit} />
               <OptimizationPanel data={report.optimization} />

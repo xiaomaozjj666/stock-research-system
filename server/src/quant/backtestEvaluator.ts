@@ -96,7 +96,7 @@ export interface BacktestComparison {
 }
 
 /** 从权益曲线反推日收益率序列 */
-function dailyReturns(curve: { date: string; value: number }[]): number[] {
+export function dailyReturns(curve: { date: string; value: number }[]): number[] {
   if (curve.length < 2) return [];
   const rs: number[] = [];
   for (let i = 1; i < curve.length; i++) {
@@ -108,7 +108,7 @@ function dailyReturns(curve: { date: string; value: number }[]): number[] {
 }
 
 /** 计算序列偏度（三阶矩标准化） */
-function skewness(xs: number[]): number {
+export function skewness(xs: number[]): number {
   const n = xs.length;
   if (n < 3) return 0;
   const mean = xs.reduce((s, x) => s + x, 0) / n;
@@ -118,7 +118,7 @@ function skewness(xs: number[]): number {
 }
 
 /** 计算序列超额峰度（四阶矩标准化 - 3） */
-function excessKurtosis(xs: number[]): number {
+export function excessKurtosis(xs: number[]): number {
   const n = xs.length;
   if (n < 4) return 0;
   const mean = xs.reduce((s, x) => s + x, 0) / n;
@@ -187,10 +187,15 @@ function normInv(p: number): number {
  * 其中 γ₃ 为偏度、γ₄ 为常规峰度（正态=3）。本函数入参 kurt 为超额峰度（= γ₄−3），
  * 故 (γ₄−1)/4 = (超额峰度+2)/4：正态时超额峰度为 0，退化为 (1 + SR²/2)/(T−1)，与 Lo(2002) 一致。
  */
-function probabilisticSharpeRatio(sr: number, T: number, skew: number, kurt: number): number {
+export function probabilisticSharpeRatio(
+  sr: number,
+  T: number,
+  skew: number,
+  kurt: number,
+): number {
   if (T < 2) return 0;
   const sigmaSR = Math.sqrt((1 - skew * sr + ((kurt + 2) / 4) * sr * sr) / (T - 1));
-  if (sigmaSR <= 0) return 0;
+  if (!Number.isFinite(sigmaSR) || sigmaSR <= 0) return 0;
   return normCDF(sr / sigmaSR);
 }
 
@@ -236,7 +241,7 @@ export function deflatedSharpeRatio(
 ): number {
   if (N < 1 || T < 2) return 0;
   const sigmaSR = Math.sqrt((1 - skew * sr + ((kurt + 2) / 4) * sr * sr) / (T - 1));
-  if (sigmaSR <= 0) return 0;
+  if (!Number.isFinite(sigmaSR) || sigmaSR <= 0) return 0;
   // SR_0 = E[max of N IID SR]：搜索偏差的期望抬升
   const sr0 = sigmaSR * expectedMaxOfNormals(N);
   // DSR = PSR(sr - sr0)

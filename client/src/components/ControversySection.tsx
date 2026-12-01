@@ -4,6 +4,7 @@ interface ControversyPoint {
   bearishView: string;
   arbitration: string;
   confidence: number;
+  flipCondition?: string;
 }
 
 interface ControversySectionProps {
@@ -33,6 +34,12 @@ export default function ControversySection({ data = [] }: ControversySectionProp
             <strong>仲裁结论：</strong>
             {c.arbitration}
           </div>
+          {c.flipCondition && (
+            <div className="controversy-flip">
+              <strong>反转触发条件：</strong>
+              {c.flipCondition}
+            </div>
+          )}
           <span className="confidence-badge">置信度 {c.confidence}%</span>
         </div>
       ))}

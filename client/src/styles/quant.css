@@ -343,6 +343,33 @@
   color: var(--text-secondary);
   line-height: 1.6;
 }
+.quant-overfit-audit {
+  margin-top: var(--space-md);
+  padding: var(--space-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.quant-overfit-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+.quant-overfit-note {
+  margin-top: var(--space-sm);
+  font-size: var(--text-caption);
+  color: var(--text-muted);
+}
+.quant-wf-details {
+  margin-top: var(--space-sm);
+}
+.quant-wf-summary {
+  cursor: pointer;
+  font-size: var(--text-caption);
+  color: var(--accent);
+  user-select: none;
+  margin-bottom: var(--space-sm);
+}
 
 /* 优化 */
 .quant-opt-score {

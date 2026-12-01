@@ -1,0 +1,130 @@
+/* ============================================================
+   tearsheet.css — 回测诊断 Tearsheet（随 TearsheetPanel 懒加载）
+   不进入全局 index.css，首屏 CSS 与 INITIAL 体积增加 0 kB。
+   ============================================================ */
+
+.ts-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+.ts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+.ts-header .quant-panel-title {
+  margin-bottom: 0;
+}
+.ts-ratios-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: var(--space-sm);
+}
+.ts-ratio-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 10px 8px;
+  text-align: center;
+}
+.ts-ratio-val {
+  font-size: var(--text-h2);
+  font-weight: 700;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.ts-ratio-label {
+  font-size: var(--text-overline);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.ts-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 3px;
+}
+.ts-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-family: var(--font-main);
+  transition: all var(--duration-fast);
+}
+.ts-tab:hover {
+  color: var(--text-primary);
+}
+.ts-tab.active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ts-chart-wrap {
+  width: 100%;
+  height: 240px;
+}
+.ts-empty-note {
+  padding: var(--space-lg) var(--space-md);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  border-radius: var(--radius-md);
+}
+.ts-table-wrap {
+  overflow-x: auto;
+}
+.ts-calendar-table,
+.ts-dd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.ts-calendar-table th,
+.ts-calendar-table td,
+.ts-dd-table th,
+.ts-dd-table td {
+  padding: 6px 6px;
+  border-bottom: 1px solid var(--border-default);
+  text-align: right;
+  white-space: nowrap;
+}
+.ts-calendar-table th:first-child,
+.ts-calendar-table td:first-child,
+.ts-dd-table th:first-child,
+.ts-dd-table td:first-child {
+  text-align: left;
+}
+.ts-calendar-table th,
+.ts-dd-table th {
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.ts-year-cell {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ts-cell-pos {
+  background: var(--color-positive-dim);
+}
+.ts-cell-neg {
+  background: var(--color-negative-dim);
+}
+.ts-cell-empty {
+  color: var(--text-muted);
+}
+.ts-ytd-cell {
+  font-weight: 700;
+  border-left: 1px solid var(--border-color);
+}

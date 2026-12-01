@@ -144,6 +144,10 @@ export const commonSchemas = {
             bearishView: { type: 'string' },
             arbitration: { type: 'string' },
             confidence: { type: 'number' },
+            flipCondition: {
+              type: 'string',
+              description: '反转触发条件（推翻当前仲裁结论的具体量化阈值或事件）',
+            },
           },
           required: ['topic', 'bullishView', 'bearishView', 'arbitration', 'confidence'],
         },
@@ -929,6 +933,10 @@ export const commonSchemas = {
       },
       issues: { type: 'array', items: { type: 'string' } },
       reliability: { type: 'string', description: '可靠性评估文字' },
+      overfitAudit: {
+        $ref: '#/components/schemas/OverfitAudit',
+        description: '样本外 Walk-Forward 稳健性与 PSR/DSR 统计显著性审计（可选，兼容历史数据）',
+      },
     },
     required: [
       'riskScore',
@@ -939,6 +947,76 @@ export const commonSchemas = {
       'issues',
       'reliability',
     ],
+  },
+
+  /** 样本外 Walk-Forward 与 PSR/DSR 过拟合统计审计（AuditReport.overfitAudit） */
+  OverfitAudit: {
+    type: 'object',
+    properties: {
+      psr: {
+        type: 'number',
+        nullable: true,
+        description: 'Probabilistic Sharpe Ratio ∈ [0,1]；样本不足为 null',
+      },
+      dsr: {
+        type: 'number',
+        nullable: true,
+        description: 'Deflated Sharpe Ratio ∈ [0,1]；样本不足为 null',
+      },
+      trials: { type: 'number', description: '纳入多重检验校正的策略试验次数（默认 3）' },
+      walkForward: {
+        type: 'object',
+        description: 'Walk-Forward 滚动样本外检验摘要',
+        properties: {
+          folds: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                index: { type: 'number' },
+                train: {
+                  type: 'object',
+                  properties: {
+                    start: { type: 'string' },
+                    end: { type: 'string' },
+                    sharpeRatio: { type: 'number' },
+                    totalReturn: { type: 'number' },
+                    maxDrawdown: { type: 'number' },
+                  },
+                  required: ['start', 'end', 'sharpeRatio', 'totalReturn', 'maxDrawdown'],
+                },
+                test: {
+                  type: 'object',
+                  properties: {
+                    start: { type: 'string' },
+                    end: { type: 'string' },
+                    sharpeRatio: { type: 'number' },
+                    totalReturn: { type: 'number' },
+                    maxDrawdown: { type: 'number' },
+                  },
+                  required: ['start', 'end', 'sharpeRatio', 'totalReturn', 'maxDrawdown'],
+                },
+              },
+              required: ['index', 'train', 'test'],
+            },
+          },
+          avgTrainSharpe: { type: 'number' },
+          avgTestSharpe: { type: 'number' },
+          oosRatio: { type: 'number' },
+          stable: { type: 'boolean' },
+          insufficient: { type: 'boolean' },
+        },
+        required: [
+          'folds',
+          'avgTrainSharpe',
+          'avgTestSharpe',
+          'oosRatio',
+          'stable',
+          'insufficient',
+        ],
+      },
+    },
+    required: ['psr', 'dsr', 'trials'],
   },
 
   /** 策略优化报告（quant/types.ts 的 OptimizationReport） */

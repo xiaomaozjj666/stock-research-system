@@ -412,6 +412,10 @@ export const quantSchemas = {
           required: ['date', 'value'],
         },
       },
+      tearsheet: {
+        $ref: '#/components/schemas/BacktestTearsheet',
+        description: 'QuantStats 级别回测诊断报告（可选，兼容历史/手工桩数据）',
+      },
       newsAware: { type: 'boolean', description: '是否应用了新闻情绪叠加层' },
       newsPosture: { type: 'number', description: '新闻姿态 = clamp(0.5+0.5·polarity,0,1)' },
       newsSince: { type: 'string', description: '情绪叠加生效起始日；取不到时缺省' },
@@ -438,6 +442,86 @@ export const quantSchemas = {
       'trades',
       'benchmark',
     ],
+  },
+
+  /** 回测诊断报告（QuantStats-Grade Tearsheet，BacktestResult.tearsheet） */
+  BacktestTearsheet: {
+    type: 'object',
+    properties: {
+      ratios: {
+        type: 'object',
+        description: '扩展风险收益比指标',
+        properties: {
+          calmarRatio: { type: 'number', description: '卡玛比率 = 年化收益 / 最大回撤' },
+          recoveryFactor: { type: 'number', description: '恢复因子 = 总收益 / 最大回撤' },
+          cvar95: { type: 'number', description: '95% 条件风险价值 CVaR（最差 5% 日收益均值 %）' },
+          tailRatio: { type: 'number', description: '尾部比率 = P95 / |P5|' },
+          omegaRatio: { type: 'number', description: '欧米茄比率 = Σ正收益 / |Σ负收益|' },
+          maxDrawdownDays: { type: 'number', description: '最长水下回撤持续交易日数' },
+          annualizedVolatility: { type: 'number', description: '年化波动率 %' },
+        },
+        required: [
+          'calmarRatio',
+          'recoveryFactor',
+          'cvar95',
+          'tailRatio',
+          'omegaRatio',
+          'maxDrawdownDays',
+          'annualizedVolatility',
+        ],
+      },
+      underwater: {
+        type: 'array',
+        description: '水下回撤序列（百分比 ≤ 0）',
+        items: {
+          type: 'object',
+          properties: { date: { type: 'string' }, drawdownPct: { type: 'number' } },
+          required: ['date', 'drawdownPct'],
+        },
+      },
+      rollingSharpe: {
+        type: 'array',
+        description: '63 交易日滚动年化夏普序列（不足 64 根 bar 为空数组）',
+        items: {
+          type: 'object',
+          properties: { date: { type: 'string' }, value: { type: 'number' } },
+          required: ['date', 'value'],
+        },
+      },
+      monthlyReturns: {
+        type: 'array',
+        description: '年 × 12 月收益矩阵及年度累计收益 %',
+        items: {
+          type: 'object',
+          properties: {
+            year: { type: 'number' },
+            months: {
+              type: 'array',
+              items: { type: 'number', nullable: true },
+              description: '12 槽位（1月..12月），无数据月份为 null',
+            },
+            ytd: { type: 'number', description: '当年累计收益率 %' },
+          },
+          required: ['year', 'months', 'ytd'],
+        },
+      },
+      topDrawdowns: {
+        type: 'array',
+        description: '历史前三大回撤区间（按深度排序）',
+        items: {
+          type: 'object',
+          properties: {
+            start: { type: 'string' },
+            trough: { type: 'string' },
+            recovery: { type: 'string', nullable: true, description: '未恢复为 null' },
+            depthPct: { type: 'number', description: '回撤深度 %（≤ 0）' },
+            durationDays: { type: 'number', description: '持续交易日数' },
+          },
+          required: ['start', 'trough', 'recovery', 'depthPct', 'durationDays'],
+        },
+      },
+    },
+    required: ['ratios', 'underwater', 'rollingSharpe', 'monthlyReturns', 'topDrawdowns'],
   },
 
   /**

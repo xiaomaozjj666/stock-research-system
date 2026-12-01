@@ -96,6 +96,8 @@ export type AuditReport = {
   issues: string[];
   /** 可靠性评估文字 */
   reliability: string;
+  /** 样本外 Walk-Forward 稳健性与 PSR/DSR 统计显著性审计（可选，兼容历史数据） */
+  overfitAudit?: OverfitAudit;
 };
 
 export type BacktestComparison = {
@@ -189,6 +191,8 @@ export type BacktestResult = {
     date: string;
     value: number;
   }[];
+  /** QuantStats 级别回测诊断报告（可选，兼容历史/手工桩数据） */
+  tearsheet?: BacktestTearsheet;
   /** 是否应用了新闻情绪叠加层 */
   newsAware?: boolean;
   /** 新闻姿态 = clamp(0.5+0.5·polarity,0,1) */
@@ -201,6 +205,55 @@ export type BacktestResult = {
   factorPosture?: number;
   /** 组合 alpha 综合方向；仅因子叠加层生效时出现 */
   factorDirection?: 'up' | 'down' | 'neutral';
+};
+
+export type BacktestTearsheet = {
+  /** 扩展风险收益比指标 */
+  ratios: {
+    /** 卡玛比率 = 年化收益 / 最大回撤 */
+    calmarRatio: number;
+    /** 恢复因子 = 总收益 / 最大回撤 */
+    recoveryFactor: number;
+    /** 95% 条件风险价值 CVaR（最差 5% 日收益均值 %） */
+    cvar95: number;
+    /** 尾部比率 = P95 / |P5| */
+    tailRatio: number;
+    /** 欧米茄比率 = Σ正收益 / |Σ负收益| */
+    omegaRatio: number;
+    /** 最长水下回撤持续交易日数 */
+    maxDrawdownDays: number;
+    /** 年化波动率 % */
+    annualizedVolatility: number;
+  };
+  /** 水下回撤序列（百分比 ≤ 0） */
+  underwater: {
+    date: string;
+    drawdownPct: number;
+  }[];
+  /** 63 交易日滚动年化夏普序列（不足 64 根 bar 为空数组） */
+  rollingSharpe: {
+    date: string;
+    value: number;
+  }[];
+  /** 年 × 12 月收益矩阵及年度累计收益 % */
+  monthlyReturns: {
+    year: number;
+    /** 12 槽位（1月..12月），无数据月份为 null */
+    months: (number | null)[];
+    /** 当年累计收益率 % */
+    ytd: number;
+  }[];
+  /** 历史前三大回撤区间（按深度排序） */
+  topDrawdowns: {
+    start: string;
+    trough: string;
+    /** 未恢复为 null */
+    recovery: string | null;
+    /** 回撤深度 %（≤ 0） */
+    depthPct: number;
+    /** 持续交易日数 */
+    durationDays: number;
+  }[];
 };
 
 export type CacheDirStatus = {
@@ -1223,6 +1276,40 @@ export type OptimizationReport = {
   iterationDirections: string[];
 };
 
+export type OverfitAudit = {
+  /** Probabilistic Sharpe Ratio ∈ [0,1]；样本不足为 null */
+  psr: number | null;
+  /** Deflated Sharpe Ratio ∈ [0,1]；样本不足为 null */
+  dsr: number | null;
+  /** 纳入多重检验校正的策略试验次数（默认 3） */
+  trials: number;
+  /** Walk-Forward 滚动样本外检验摘要 */
+  walkForward?: {
+    folds: {
+      index: number;
+      train: {
+        start: string;
+        end: string;
+        sharpeRatio: number;
+        totalReturn: number;
+        maxDrawdown: number;
+      };
+      test: {
+        start: string;
+        end: string;
+        sharpeRatio: number;
+        totalReturn: number;
+        maxDrawdown: number;
+      };
+    }[];
+    avgTrainSharpe: number;
+    avgTestSharpe: number;
+    oosRatio: number;
+    stable: boolean;
+    insufficient: boolean;
+  };
+};
+
 export type PaperEquityPoint = {
   date: string;
   /** 现金 + 持仓市值 */
@@ -1949,6 +2036,8 @@ export type StockPoolItem = {
     bearishView: string;
     arbitration: string;
     confidence: number;
+    /** 反转触发条件（推翻当前仲裁结论的具体量化阈值或事件） */
+    flipCondition?: string;
   }[];
   finance_metrics: FinancialData;
   valuation: ValuationData;

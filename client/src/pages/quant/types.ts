@@ -35,11 +35,45 @@ export interface NewsSignal {
   hasNews: boolean;
 }
 
+// 回测诊断报告（QuantStats-Grade Tearsheet）
+export interface TearsheetRatios {
+  calmarRatio: number;
+  recoveryFactor: number;
+  cvar95: number;
+  tailRatio: number;
+  omegaRatio: number;
+  maxDrawdownDays: number;
+  annualizedVolatility: number;
+}
+
+export interface MonthlyReturnRow {
+  year: number;
+  months: (number | null)[];
+  ytd: number;
+}
+
+export interface DrawdownEpisode {
+  start: string;
+  trough: string;
+  recovery: string | null;
+  depthPct: number;
+  durationDays: number;
+}
+
+export interface BacktestTearsheet {
+  ratios: TearsheetRatios;
+  underwater: { date: string; drawdownPct: number }[];
+  rollingSharpe: { date: string; value: number }[];
+  monthlyReturns: MonthlyReturnRow[];
+  topDrawdowns: DrawdownEpisode[];
+}
+
 // 回测结果
 export interface BacktestResult {
   totalReturn: number;
   annualizedReturn: number;
   sharpeRatio: number;
+  sortinoRatio?: number;
   maxDrawdown: number;
   winRate: number;
   tradeCount: number;
@@ -54,6 +88,7 @@ export interface BacktestResult {
     reason: string;
   }[];
   benchmark: { date: string; value: number }[];
+  tearsheet?: BacktestTearsheet;
   newsAware?: boolean;
   newsPosture?: number;
   /** 是否应用了组合 alpha 信号叠加层（量价因子研究方向性信号 → 仓位缩放） */
@@ -76,6 +111,39 @@ export interface DataQualityReport {
   dataRange: { start: string; end: string; tradingDays: number };
 }
 
+// 样本外 Walk-Forward 与 PSR/DSR 过拟合统计审计
+export interface OverfitWalkForwardFold {
+  index: number;
+  train: {
+    start: string;
+    end: string;
+    sharpeRatio: number;
+    totalReturn: number;
+    maxDrawdown: number;
+  };
+  test: {
+    start: string;
+    end: string;
+    sharpeRatio: number;
+    totalReturn: number;
+    maxDrawdown: number;
+  };
+}
+
+export interface OverfitAudit {
+  psr: number | null;
+  dsr: number | null;
+  trials: number;
+  walkForward?: {
+    folds: OverfitWalkForwardFold[];
+    avgTrainSharpe: number;
+    avgTestSharpe: number;
+    oosRatio: number;
+    stable: boolean;
+    insufficient: boolean;
+  };
+}
+
 // 审计报告
 export interface AuditReport {
   riskScore: number;
@@ -90,6 +158,7 @@ export interface AuditReport {
   }[];
   issues: string[];
   reliability: string;
+  overfitAudit?: OverfitAudit;
 }
 
 // 优化报告

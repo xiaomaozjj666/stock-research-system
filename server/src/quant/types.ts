@@ -73,6 +73,50 @@ export interface Trade {
   reason: string;
 }
 
+// 回测诊断报告（QuantStats-Grade Tearsheet）
+export interface TearsheetRatios {
+  /** 卡玛比率 = 年化收益 / 最大回撤 */
+  calmarRatio: number;
+  /** 恢复因子 = 总收益 / 最大回撤 */
+  recoveryFactor: number;
+  /** 95% 条件风险价值 CVaR（最差 5% 日收益均值，% ≤ 0） */
+  cvar95: number;
+  /** 尾部比率 = P95 / |P5| */
+  tailRatio: number;
+  /** 欧米茄比率 = Σ正收益 / |Σ负收益| */
+  omegaRatio: number;
+  /** 最长水下回撤持续交易日数 */
+  maxDrawdownDays: number;
+  /** 年化波动率 % */
+  annualizedVolatility: number;
+}
+
+export interface MonthlyReturnRow {
+  year: number;
+  /** 12 槽位（1月..12月），无交易数据月份为 null，数值为百分比 */
+  months: (number | null)[];
+  /** 当年累计收益率 % */
+  ytd: number;
+}
+
+export interface DrawdownEpisode {
+  start: string;
+  trough: string;
+  recovery: string | null;
+  /** 回撤深度 %（≤ 0） */
+  depthPct: number;
+  /** 持续交易日数 */
+  durationDays: number;
+}
+
+export interface BacktestTearsheet {
+  ratios: TearsheetRatios;
+  underwater: { date: string; drawdownPct: number }[];
+  rollingSharpe: { date: string; value: number }[];
+  monthlyReturns: MonthlyReturnRow[];
+  topDrawdowns: DrawdownEpisode[];
+}
+
 // 回测结果
 export interface BacktestResult {
   totalReturn: number; // 总收益率 %
@@ -86,6 +130,8 @@ export interface BacktestResult {
   equityCurve: { date: string; value: number }[];
   trades: Trade[];
   benchmark: { date: string; value: number }[]; // 基准（买入持有）曲线
+  /** QuantStats 级别回测诊断报告（水下回撤/月度日历/滚动夏普/尾部风险比） */
+  tearsheet?: BacktestTearsheet;
   /** 是否应用了最新消息情绪叠加层 */
   newsAware?: boolean;
   /** 新闻姿态：posture = clamp(0.5 + 0.5·polarity, 0, 1)，用于仓位缩放 */
@@ -112,6 +158,45 @@ export interface DataQualityReport {
   dataRange: { start: string; end: string; tradingDays: number };
 }
 
+// 样本外 Walk-Forward 与 PSR/DSR 过拟合统计审计
+export interface OverfitWalkForwardFold {
+  index: number;
+  train: {
+    start: string;
+    end: string;
+    sharpeRatio: number;
+    totalReturn: number;
+    maxDrawdown: number;
+  };
+  test: {
+    start: string;
+    end: string;
+    sharpeRatio: number;
+    totalReturn: number;
+    maxDrawdown: number;
+  };
+}
+
+export interface OverfitWalkForwardSummary {
+  folds: OverfitWalkForwardFold[];
+  avgTrainSharpe: number;
+  avgTestSharpe: number;
+  oosRatio: number;
+  stable: boolean;
+  insufficient: boolean;
+}
+
+export interface OverfitAudit {
+  /** Probabilistic Sharpe Ratio ∈ [0, 1]（样本不足时为 null） */
+  psr: number | null;
+  /** Deflated Sharpe Ratio ∈ [0, 1]（扣除多重策略试验偏差；样本不足时为 null） */
+  dsr: number | null;
+  /** 多重检验试验策略族数量（默认 3：均线交叉/动量/均值回归） */
+  trials: number;
+  /** Walk-Forward 滚动样本外检验结果 */
+  walkForward?: OverfitWalkForwardSummary;
+}
+
 // 回测审计报告
 export interface AuditReport {
   riskScore: number; // 0-100 风险评分（越高越安全）
@@ -126,6 +211,8 @@ export interface AuditReport {
   }[];
   issues: string[];
   reliability: string; // 可靠性评估文字
+  /** 样本外 Walk-Forward 与 PSR/DSR 统计显著性审计（可选，兼容旧调用方） */
+  overfitAudit?: OverfitAudit;
 }
 
 // 策略优化报告

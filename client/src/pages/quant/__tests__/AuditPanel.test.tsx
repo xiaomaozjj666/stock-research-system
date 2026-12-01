@@ -213,3 +213,123 @@ describe('AuditPanel —— 可靠性评估', () => {
     expect(container.querySelector('.quant-audit-reliability')).toBeNull();
   });
 });
+
+describe('AuditPanel —— 样本外稳健性与统计检验（overfitAudit）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('兼容旧载荷：无 overfitAudit 时不渲染该区块', () => {
+    const { container } = renderPanel(makeAudit({ overfitAudit: undefined }));
+    expect(screen.queryByText('样本外稳健性与统计检验')).toBeNull();
+    expect(container.querySelector('.quant-overfit-audit')).toBeNull();
+  });
+
+  it('展示 PSR/DSR 徽标、稳健 OOS/IS 比及可折叠逐折样本内外明细表', () => {
+    renderPanel(
+      makeAudit({
+        overfitAudit: {
+          psr: 0.912,
+          dsr: 0.834,
+          trials: 3,
+          walkForward: {
+            folds: [
+              {
+                index: 0,
+                train: {
+                  start: '2023-01-03',
+                  end: '2023-06-30',
+                  sharpeRatio: 1.5,
+                  totalReturn: 14,
+                  maxDrawdown: 5,
+                },
+                test: {
+                  start: '2023-07-03',
+                  end: '2023-08-31',
+                  sharpeRatio: 1.2,
+                  totalReturn: 6.5,
+                  maxDrawdown: 3,
+                },
+              },
+              {
+                index: 1,
+                train: {
+                  start: '2023-03-01',
+                  end: '2023-08-31',
+                  sharpeRatio: 1.1,
+                  totalReturn: 9,
+                  maxDrawdown: 4,
+                },
+                test: {
+                  start: '2023-09-01',
+                  end: '2023-10-31',
+                  sharpeRatio: 0.9,
+                  totalReturn: -2.4,
+                  maxDrawdown: 6,
+                },
+              },
+            ],
+            avgTrainSharpe: 1.3,
+            avgTestSharpe: 1.05,
+            oosRatio: 0.81,
+            stable: true,
+            insufficient: false,
+          },
+        },
+      }),
+    );
+
+    expect(screen.getByText('样本外稳健性与统计检验')).toBeInTheDocument();
+    expect(screen.getByText('PSR：91.2%')).toHaveClass('chip', 'sig-valid');
+    expect(screen.getByText('DSR（N=3）：83.4%')).toHaveClass('chip', 'sig-valid');
+    expect(screen.getByText('OOS/IS 夏普比：0.81（稳健）')).toHaveClass('chip', 'sig-valid');
+    expect(screen.getByText('+6.50%')).toHaveClass('val-positive');
+    expect(screen.getByText('-2.40%')).toHaveClass('val-negative');
+  });
+
+  it('样本外退化显示 chip-danger；数据不足时如实展示「数据不足」与「样本不足」', () => {
+    const { unmount } = renderPanel(
+      makeAudit({
+        overfitAudit: {
+          psr: 0.55,
+          dsr: 0.32,
+          trials: 3,
+          walkForward: {
+            folds: [],
+            avgTrainSharpe: 1.8,
+            avgTestSharpe: 0.2,
+            oosRatio: 0.11,
+            stable: false,
+            insufficient: false,
+          },
+        },
+      }),
+    );
+    expect(screen.getByText('PSR：55.0%')).toHaveClass('chip', 'chip-neutral');
+    expect(screen.getByText('DSR（N=3）：32.0%')).toHaveClass('chip', 'chip-danger');
+    expect(screen.getByText('OOS/IS 夏普比：0.11（退化）')).toHaveClass('chip', 'chip-danger');
+    unmount();
+
+    renderPanel(
+      makeAudit({
+        overfitAudit: {
+          psr: null,
+          dsr: null,
+          trials: 3,
+          walkForward: {
+            folds: [],
+            avgTrainSharpe: 0,
+            avgTestSharpe: 0,
+            oosRatio: 0,
+            stable: false,
+            insufficient: true,
+          },
+        },
+      }),
+    );
+    expect(screen.getByText('PSR：样本不足')).toHaveClass('chip', 'chip-neutral');
+    expect(screen.getByText('DSR（N=3）：样本不足')).toHaveClass('chip', 'chip-neutral');
+    expect(screen.getByText('Walk-Forward：数据不足')).toHaveClass('chip', 'chip-neutral');
+    expect(screen.getByText(/历史交易日不足 160 天/)).toBeInTheDocument();
+  });
+});

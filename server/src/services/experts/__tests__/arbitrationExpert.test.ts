@@ -157,6 +157,7 @@ describe('降级路径：LLM 不可用时走规则引擎', () => {
       expect(c.bullishView.length).toBeGreaterThan(0);
       expect(c.bearishView.length).toBeGreaterThan(0);
       expect(c.arbitration.length).toBeGreaterThan(0);
+      expect(c.flipCondition && c.flipCondition.length > 0).toBe(true);
       expect(c.confidence).toBeGreaterThanOrEqual(0);
       expect(c.confidence).toBeLessThanOrEqual(100);
     }
@@ -1030,5 +1031,32 @@ describe('LLM 路径：失败与非法结构一律降级规则引擎', () => {
       '行业周期与政策环境',
     ]);
     expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('LLM 返回含 flipCondition 时做 trim 规范化，空白串自动省略', async () => {
+    llmMock.chatJSON.mockResolvedValue({
+      controversies: [
+        {
+          topic: '估值',
+          bullishView: '低估',
+          bearishView: '偏高',
+          arbitration: '中性',
+          confidence: 70,
+          flipCondition: '  若 PE 跌破 20x 且业绩超预期，结论翻多  ',
+        },
+        {
+          topic: '增长',
+          bullishView: '快',
+          bearishView: '慢',
+          arbitration: '稳健',
+          confidence: 65,
+          flipCondition: '   ',
+        },
+      ],
+      finalOpinion: { arguments: [], overallSentiment: 'neutral', confidence: 65, keyPoints: [] },
+    });
+    const res = await arbitrationExpert(buildInput());
+    expect(res.controversies[0].flipCondition).toBe('若 PE 跌破 20x 且业绩超预期，结论翻多');
+    expect('flipCondition' in res.controversies[1]).toBe(false);
   });
 });

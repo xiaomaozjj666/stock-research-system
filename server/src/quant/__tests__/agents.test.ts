@@ -294,8 +294,127 @@ describe('backtestAuditor', () => {
     const report = backtestAuditor(rest as BacktestResult, makeStrategy());
     // tradeCount 默认 0 → 过拟合(-15) + 统计(-8) = 77
     expect(report.riskScore).toBe(77);
+    // 缺失 trades/tradeCount 字段时安全降级为默认值
     expect(report.overfittingRisk).toBe('medium');
     expect(report.checks).toHaveLength(5);
+    expect(report.overfitAudit).toBeUndefined();
+  });
+
+  it('扩展审计（Walk-Forward 样本外退化）：OOS 崩塌扣分并提升过拟合风险等级', () => {
+    const fold = {
+      index: 0,
+      train: {
+        start: '2023-01-01',
+        end: '2023-07-01',
+        sharpeRatio: 2.0,
+        totalReturn: 25,
+        maxDrawdown: 5,
+      },
+      test: {
+        start: '2023-07-02',
+        end: '2023-09-01',
+        sharpeRatio: 0.2,
+        totalReturn: -3,
+        maxDrawdown: 12,
+      },
+    };
+    const severe = backtestAuditor(makeBacktest(), makeStrategy(), {
+      walkForward: {
+        folds: [fold],
+        avgTrainSharpe: 2.0,
+        avgTestSharpe: 0.2,
+        oosRatio: 0.1,
+        stable: false,
+        insufficient: false,
+      },
+      psr: 0.92,
+      dsr: 0.85,
+      trials: 3,
+    });
+    expect(severe.riskScore).toBe(80); // 仅 Walk-Forward 严重退化 -20
+    expect(severe.overfittingRisk).toBe('high');
+    expect(severe.checks).toHaveLength(7);
+    const wfCheck = severe.checks.find((c) => c.name === '样本外 Walk-Forward 稳健性')!;
+    expect(wfCheck.passed).toBe(false);
+    expect(wfCheck.severity).toBe('critical');
+    expect(severe.overfitAudit).toMatchObject({
+      psr: 0.92,
+      dsr: 0.85,
+      trials: 3,
+      walkForward: { oosRatio: 0.1, stable: false, insufficient: false },
+    });
+
+    // 中度退化（0.25 <= oosRatio < 0.5）：warning -15
+    const moderate = backtestAuditor(makeBacktest(), makeStrategy(), {
+      walkForward: {
+        folds: [fold],
+        avgTrainSharpe: 2.0,
+        avgTestSharpe: 0.7,
+        oosRatio: 0.35,
+        stable: false,
+        insufficient: false,
+      },
+    });
+    expect(moderate.riskScore).toBe(85);
+    expect(moderate.overfittingRisk).toBe('medium');
+    expect(moderate.overfitAudit?.psr).toBeNull();
+    expect(moderate.overfitAudit?.dsr).toBeNull();
+  });
+
+  it('扩展审计（低 PSR 警示 + 数据不足零误罚 + 稳健 OOS 通过）', () => {
+    const lowPsr = backtestAuditor(makeBacktest(), makeStrategy(), {
+      walkForward: {
+        folds: [],
+        avgTrainSharpe: 0,
+        avgTestSharpe: 0,
+        oosRatio: 0,
+        stable: false,
+        insufficient: true,
+      },
+      psr: 0.62,
+      dsr: 0.41,
+    });
+    expect(lowPsr.riskScore).toBe(90); // 仅 PSR < 0.80 扣 10 分，insufficient 不扣分
+    expect(lowPsr.overfittingRisk).toBe('medium');
+    const wfCheck = lowPsr.checks.find((c) => c.name === '样本外 Walk-Forward 稳健性')!;
+    expect(wfCheck.passed).toBe(true);
+    const psrCheck = lowPsr.checks.find((c) => c.name === '统计显著性 (PSR)')!;
+    expect(psrCheck.passed).toBe(false);
+    expect(psrCheck.severity).toBe('warning');
+
+    const stable = backtestAuditor(makeBacktest(), makeStrategy(), {
+      walkForward: {
+        folds: [
+          {
+            index: 0,
+            train: {
+              start: '2023-01-01',
+              end: '2023-07-01',
+              sharpeRatio: 1.4,
+              totalReturn: 12,
+              maxDrawdown: 6,
+            },
+            test: {
+              start: '2023-07-02',
+              end: '2023-09-01',
+              sharpeRatio: 1.1,
+              totalReturn: 8,
+              maxDrawdown: 4,
+            },
+          },
+        ],
+        avgTrainSharpe: 1.4,
+        avgTestSharpe: 1.1,
+        oosRatio: 0.79,
+        stable: true,
+        insufficient: false,
+      },
+      psr: 0.91,
+      dsr: 0.82,
+    });
+    expect(stable.riskScore).toBe(100);
+    expect(stable.overfittingRisk).toBe('low');
+    expect(stable.checks.every((c) => c.passed)).toBe(true);
   });
 });
 
@@ -513,7 +632,46 @@ describe('orchestrate', () => {
     const res = await orchestrate(makeStrategy(), [], makeBacktest());
     expect(res.dataQuality).toBeDefined();
     expect(res.audit).toBeDefined();
+    expect(res.audit.overfitAudit?.walkForward?.insufficient).toBe(true);
     expect(res.optimization).toBeDefined();
+  });
+
+  it('充足历史行情（≥200 根 K 线）自动执行 Walk-Forward 滚动验证并计算 PSR/DSR', async () => {
+    const dates = tradingWeekdays(220, '2023-01-03');
+    const bars = dates.map((d, i) => {
+      const close = 50 * (1 + i * 0.001 + 0.06 * Math.sin(i / 8));
+      return {
+        date: d,
+        open: close * 0.998,
+        high: close * 1.01,
+        low: close * 0.99,
+        close,
+        volume: 2000,
+      };
+    });
+    const curve = dates.map((d, i) => ({
+      date: d,
+      value: 100 * (1 + i * 0.0008 + 0.01 * Math.sin(i / 5)),
+    }));
+    const res = await orchestrate(
+      makeStrategy({ startDate: dates[0], endDate: dates[dates.length - 1] }),
+      bars,
+      makeBacktest({ equityCurve: curve, sharpeRatio: 1.6 }),
+    );
+    const oa = res.audit.overfitAudit!;
+    expect(oa).toBeDefined();
+    expect(oa.trials).toBe(3);
+    expect(typeof oa.psr).toBe('number');
+    expect(typeof oa.dsr).toBe('number');
+    expect(oa.walkForward?.insufficient).toBe(false);
+    expect(oa.walkForward!.folds.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('含非法收盘价的脏 K 线不会导致 orchestrate 崩溃（Walk-Forward 优雅降级为数据不足）', async () => {
+    const dates = tradingWeekdays(180, '2023-01-03');
+    const badBars = dates.map((d, i) => makeBar(d, i === 50 ? 0 : 100));
+    const res = await orchestrate(makeStrategy(), badBars, makeBacktest());
+    expect(res.audit.overfitAudit?.walkForward?.insufficient).toBe(true);
   });
 });
 

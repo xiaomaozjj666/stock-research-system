@@ -10,6 +10,7 @@ import {
 } from './costModel.js';
 import { getBenchmarkCurve } from './dataProvider.js';
 import { limitPctForCode } from './paperTrading.js';
+import { computeBacktestTearsheet } from './tearsheet.js';
 import type { BacktestResult, FactorOverlay, OHLCVData, StrategyConfig, Trade } from './types.js';
 
 /**
@@ -351,6 +352,8 @@ export function runBacktest(
     costRate: (costModel.openRate + costModel.closeRate) / 2,
   } satisfies AnalyzerContext);
   const round = (v: number) => Math.round(v * 100) / 100;
+  // QuantStats 诊断报告基于全精度 equityCurveRaw 计算，避免 2 位展示舍入放大波动与尾部偏差
+  const tearsheet = computeBacktestTearsheet(equityCurveRaw, trades);
 
   return {
     totalReturn: round(stats.totalReturn),
@@ -364,6 +367,7 @@ export function runBacktest(
     equityCurve,
     trades,
     benchmark: getBenchmarkCurve(data),
+    tearsheet,
     newsAware,
     newsPosture,
     ...(newsSince ? { newsSince } : {}),

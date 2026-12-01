@@ -4,6 +4,7 @@ import {
   deflatedSharpeRatio,
   expectedMaxOfNormals,
   normCDF,
+  probabilisticSharpeRatio,
 } from '../backtestEvaluator.js';
 import type { BacktestResult } from '../types.js';
 
@@ -321,5 +322,14 @@ describe('Deflated Sharpe — 标准公式（Bailey-López de Prado 2014）', ()
     const expectedPsr = normCDF(sr / sigma);
     // N=1 时 DSR = PSR，应与手工按标准公式算出的数值一致
     expect(deflatedSharpeRatio(sr, 1, T, skew, kurt)).toBeCloseTo(expectedPsr, 6);
+    expect(probabilisticSharpeRatio(sr, T, skew, kurt)).toBeCloseTo(expectedPsr, 6);
+  });
+
+  it('probabilisticSharpeRatio 导出函数边界与数值正确性', () => {
+    expect(probabilisticSharpeRatio(0.1, 1, 0, 0)).toBe(0);
+    expect(probabilisticSharpeRatio(0.15, 252, 0, 0)).toBeGreaterThan(0.95);
+    expect(probabilisticSharpeRatio(-0.15, 252, 0, 0)).toBeLessThan(0.05);
+    // 极端负偏度使 radicand < 0 时返回 0 而非 NaN
+    expect(probabilisticSharpeRatio(5, 10, 100, -10)).toBe(0);
   });
 });

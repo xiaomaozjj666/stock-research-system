@@ -1,3 +1,4 @@
+import { signCls } from '../../lib/colors';
 import type { AuditReport } from './types';
 
 interface Props {
@@ -93,6 +94,104 @@ export default function AuditPanel({ data }: Props) {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {data.overfitAudit && (
+        <div className="quant-overfit-audit">
+          <h4 className="quant-subtitle">样本外稳健性与统计检验</h4>
+          <div className="quant-overfit-pills">
+            <span
+              className={`chip ${
+                data.overfitAudit.psr === null
+                  ? 'chip-neutral'
+                  : data.overfitAudit.psr >= 0.8
+                    ? 'sig-valid'
+                    : 'chip-neutral'
+              }`}
+            >
+              PSR：
+              {data.overfitAudit.psr === null
+                ? '样本不足'
+                : `${(data.overfitAudit.psr * 100).toFixed(1)}%`}
+            </span>
+            <span
+              className={`chip ${
+                data.overfitAudit.dsr === null
+                  ? 'chip-neutral'
+                  : data.overfitAudit.dsr >= 0.8
+                    ? 'sig-valid'
+                    : data.overfitAudit.dsr >= 0.5
+                      ? 'chip-neutral'
+                      : 'chip-danger'
+              }`}
+            >
+              DSR（N={data.overfitAudit.trials}）：
+              {data.overfitAudit.dsr === null
+                ? '样本不足'
+                : `${(data.overfitAudit.dsr * 100).toFixed(1)}%`}
+            </span>
+            {data.overfitAudit.walkForward &&
+              (data.overfitAudit.walkForward.insufficient ? (
+                <span className="chip chip-neutral">Walk-Forward：数据不足</span>
+              ) : (
+                <span
+                  className={`chip ${data.overfitAudit.walkForward.stable ? 'sig-valid' : 'chip-danger'}`}
+                >
+                  OOS/IS 夏普比：{data.overfitAudit.walkForward.oosRatio.toFixed(2)}（
+                  {data.overfitAudit.walkForward.stable ? '稳健' : '退化'}）
+                </span>
+              ))}
+          </div>
+          {data.overfitAudit.walkForward?.insufficient && (
+            <p className="quant-overfit-note">
+              数据不足：历史交易日不足 160 天，暂无法切分 Walk-Forward 滚动样本外窗口。
+            </p>
+          )}
+          {data.overfitAudit.walkForward &&
+            !data.overfitAudit.walkForward.insufficient &&
+            data.overfitAudit.walkForward.folds.length > 0 && (
+              <details className="quant-wf-details">
+                <summary className="quant-wf-summary">
+                  逐折样本内 vs 样本外明细（{data.overfitAudit.walkForward.folds.length} 折 · 均值
+                  IS {data.overfitAudit.walkForward.avgTrainSharpe.toFixed(2)} → OOS{' '}
+                  {data.overfitAudit.walkForward.avgTestSharpe.toFixed(2)}）
+                </summary>
+                <div className="quant-sensitivity-table-wrap">
+                  <table className="quant-sensitivity-table">
+                    <thead>
+                      <tr>
+                        <th>折次</th>
+                        <th>样本内区间</th>
+                        <th>IS 夏普</th>
+                        <th>样本外区间</th>
+                        <th>OOS 夏普</th>
+                        <th>OOS 收益</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.overfitAudit.walkForward.folds.map((f) => (
+                        <tr key={f.index}>
+                          <td className="quant-mono">#{f.index + 1}</td>
+                          <td className="quant-mono">
+                            {f.train.start} ~ {f.train.end}
+                          </td>
+                          <td className="quant-mono">{f.train.sharpeRatio.toFixed(2)}</td>
+                          <td className="quant-mono">
+                            {f.test.start} ~ {f.test.end}
+                          </td>
+                          <td className="quant-mono">{f.test.sharpeRatio.toFixed(2)}</td>
+                          <td className={`quant-mono ${signCls(f.test.totalReturn)}`}>
+                            {f.test.totalReturn > 0 ? '+' : ''}
+                            {f.test.totalReturn.toFixed(2)}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            )}
         </div>
       )}
 

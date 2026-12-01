@@ -6,9 +6,21 @@ import type {
   OptimizationReport,
   OHLCVData,
 } from '../types.js';
+import { runBacktest } from '../backtestEngine.js';
+import {
+  dailyReturns,
+  deflatedSharpeRatio,
+  excessKurtosis,
+  probabilisticSharpeRatio,
+  skewness,
+} from '../backtestEvaluator.js';
+import { walkForwardBacktest, type WalkForwardReport } from '../walkForward.js';
 import { dataEngineer } from './dataEngineer.js';
 import { backtestAuditor } from './backtestAuditor.js';
 import { strategyOptimizer } from './strategyOptimizer.js';
+
+/** 内置策略族数量（均线交叉 / 动量 / 均值回归），用于 DSR 多重检验校正 */
+const BUILTIN_STRATEGY_TRIALS = 3;
 
 /**
  * 解析用户输入为策略配置
@@ -70,9 +82,41 @@ export async function orchestrate(
   onProgress?.('data_check', 40);
   const dataQuality = dataEngineer(data);
 
-  // Step 2: 回测审计
+  // Step 2: 回测审计（接入 Walk-Forward 样本外验证 + PSR/DSR 统计显著性检验）
   onProgress?.('audit', 70);
-  const audit = backtestAuditor(backtestResult, strategy);
+  let walkForward: WalkForwardReport;
+  try {
+    walkForward = walkForwardBacktest(runBacktest, data, strategy, {
+      trainSize: 120,
+      testSize: 40,
+      step: 40,
+    });
+  } catch {
+    walkForward = {
+      folds: [],
+      avgTrainSharpe: 0,
+      avgTestSharpe: 0,
+      oosRatio: 0,
+      stable: false,
+      insufficient: true,
+    };
+  }
+  const returns = dailyReturns(backtestResult.equityCurve ?? []);
+  let psr: number | undefined;
+  let dsr: number | undefined;
+  if (returns.length >= 2) {
+    const srDaily = (backtestResult.sharpeRatio ?? 0) / Math.sqrt(252);
+    const skew = skewness(returns);
+    const kurt = excessKurtosis(returns);
+    psr = probabilisticSharpeRatio(srDaily, returns.length, skew, kurt);
+    dsr = deflatedSharpeRatio(srDaily, BUILTIN_STRATEGY_TRIALS, returns.length, skew, kurt);
+  }
+  const audit = backtestAuditor(backtestResult, strategy, {
+    walkForward,
+    psr,
+    dsr,
+    trials: BUILTIN_STRATEGY_TRIALS,
+  });
 
   // Step 3: 策略优化
   onProgress?.('optimization', 90);

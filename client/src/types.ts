@@ -122,6 +122,7 @@ export interface ControversyPoint {
   bearishView: string;
   arbitration: string;
   confidence: number;
+  flipCondition?: string;
 }
 
 // 评分详情

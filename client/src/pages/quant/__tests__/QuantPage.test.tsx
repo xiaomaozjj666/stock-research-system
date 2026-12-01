@@ -37,6 +37,7 @@ vi.mock('../StrategyInput', () => ({
   ),
 }));
 vi.mock('../BacktestChart', () => ({ default: () => <div data-testid="backtest" /> }));
+vi.mock('../TearsheetPanel', () => ({ default: () => <div data-testid="tearsheet" /> }));
 vi.mock('../DataQualityPanel', () => ({ default: () => <div data-testid="data-quality" /> }));
 vi.mock('../AuditPanel', () => ({ default: () => <div data-testid="audit" /> }));
 vi.mock('../OptimizationPanel', () => ({ default: () => <div data-testid="optimization" /> }));
@@ -191,6 +192,35 @@ describe('QuantPage —— 提交研究', () => {
     render(<QuantPage />);
     fireEvent.click(screen.getByTestId('strategy-submit'));
     expect(await screen.findByTestId('factors')).toBeInTheDocument();
+  });
+
+  it('有 tearsheet 数据时按需渲染回测深度诊断面板', async () => {
+    const base = makeReport();
+    mocks.runQuantAnalysis.mockResolvedValue(
+      makeReport({
+        backtest: {
+          ...base.backtest,
+          tearsheet: {
+            ratios: {
+              calmarRatio: 1,
+              recoveryFactor: 1,
+              cvar95: -2,
+              tailRatio: 1,
+              omegaRatio: 1.5,
+              maxDrawdownDays: 5,
+              annualizedVolatility: 15,
+            },
+            underwater: [],
+            rollingSharpe: [],
+            monthlyReturns: [],
+            topDrawdowns: [],
+          },
+        },
+      }),
+    );
+    render(<QuantPage />);
+    fireEvent.click(screen.getByTestId('strategy-submit'));
+    expect(await screen.findByTestId('tearsheet')).toBeInTheDocument();
   });
 });
 

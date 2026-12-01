@@ -166,12 +166,24 @@ function arbitrationExpertRule(input: ArbitrationInput): {
         : `结合同业对比看，当前估值低于${info.industry}同业均值${peerAvgPE.toFixed(1)}x，存在折价。`;
   }
 
+  let flipValuation: string;
+  if (!hasPEHistory) {
+    flipValuation = '补充完整历史PE序列或PE相对同业均值折溢价超过30%时重新评估估值结论';
+  } else if (peSafeMargin) {
+    flipValuation = `若PE回升至历史50%分位以上${hasPeerData ? `且高于同业均值${peerAvgPE.toFixed(1)}x` : ''}，安全边际判断失效`;
+  } else if (peHighRisk) {
+    flipValuation = `若PE回落至历史40%分位以下${hasPeerData ? `或接近同业均值${peerAvgPE.toFixed(1)}x` : ''}，高估风险显著缓解`;
+  } else {
+    flipValuation = `若PE突破历史70%分位或跌破30%分位（当前${pePercentile.toFixed(0)}%分位），估值定位需切换`;
+  }
+
   controversies.push({
     topic: '当前估值水平是否合理',
     bullishView: bullValuation,
     bearishView: bearValuation,
     arbitration: arbValuation,
     confidence: hasPEHistory ? Math.round(60 + Math.abs(50 - pePercentile) * 0.2) : 25,
+    flipCondition: flipValuation,
   });
 
   // === 争议2：盈利增长可持续性 ===
@@ -210,12 +222,19 @@ function arbitrationExpertRule(input: ArbitrationInput): {
   const growthSupport =
     grossMarginLatest > 30 ? '高毛利率提供利润缓冲' : '毛利率偏低需关注成本控制';
 
+  const flipGrowth = growthStrong
+    ? '若连续两个季度净利润同比增速跌破10%或毛利率下滑超3个百分点，高增长假设需下修'
+    : latestGrowth > 0
+      ? '若净利润增速转负或回升至15%以上并伴随营收同步提速，增长中枢结论需修正'
+      : '若连续两期净利润同比恢复正增长且毛利率企稳回升，盈利承压判断可翻转';
+
   controversies.push({
     topic: '盈利增长可持续性',
     bullishView: bullGrowth,
     bearishView: bearGrowth,
     arbitration: `${info.name}未来利润增速大概率维持${growthForecast}水平（最新${latestGrowth.toFixed(1)}%，复合${avgGrowth.toFixed(1)}%）。${growthSupport}，但${info.industry}行业整体增长空间有限，市场需合理调整增长预期。`,
     confidence: Math.round(55 + Math.min(20, Math.abs(latestGrowth - avgGrowth) * 0.5)),
+    flipCondition: flipGrowth,
   });
 
   // === 争议3：财务质量与风险 ===
@@ -252,6 +271,11 @@ function arbitrationExpertRule(input: ArbitrationInput): {
   const financialQuality = cashFlowGood ? '现金流充裕' : cashFlowBad ? '现金流承压' : '现金流适中';
   const financialRisk = debtHigh ? '杠杆偏高需关注' : debtLow ? '财务结构稳健' : '杠杆水平适中';
 
+  const flipFinancial =
+    cashFlowBad || debtHigh
+      ? '若经营现金流/净利润回升至0.80以上且资产负债率降至55%以下，财务风险警示可解除'
+      : '若经营现金流/净利润跌破0.50或资产负债率升破60%，财务质量稳健结论将失效';
+
   controversies.push({
     topic: '财务质量与风险',
     bullishView: bullFinancial,
@@ -263,6 +287,7 @@ function arbitrationExpertRule(input: ArbitrationInput): {
         (marginStable ? 5 : -5) +
         (debtHigh ? -5 : 5),
     ),
+    flipCondition: flipFinancial,
   });
 
   // === 争议4：行业周期与政策环境 ===
@@ -300,12 +325,17 @@ function arbitrationExpertRule(input: ArbitrationInput): {
       ? '竞争加剧'
       : '竞争格局稳定';
 
+  const flipIndustry = revenueTrendUp
+    ? `若${info.industry}行业需求转弱导致营收增速回落且毛利率同比下滑超2个百分点，景气上行判断需修正`
+    : `若${info.industry}行业营收增速连续两期环比改善且毛利率止跌回升，周期承压判断可反转`;
+
   controversies.push({
     topic: '行业周期与政策环境',
     bullishView: bullIndustry,
     bearishView: bearIndustry,
     arbitration: `${info.industry}行业当前处于${industryCycle}阶段，${info.name}营收增速${revenueGrowthLatest.toFixed(1)}%，毛利率趋势${marginTrendUp ? '改善' : marginTrendDown ? '恶化' : '平稳'}（${grossMarginTrend >= 0 ? '+' : ''}${grossMarginTrend.toFixed(1)}个百分点）。${competitionTrend}，但需关注宏观政策和行业监管变化对${info.industry}行业的潜在影响。`,
     confidence: Math.round(58 + (revenueTrendUp === marginTrendUp ? 8 : 0)),
+    flipCondition: flipIndustry,
   });
 
   // === 最终综合判断 ===
@@ -376,7 +406,7 @@ interface RawArbitration {
 const ARBITRATION_SCHEMA = `请严格返回如下 JSON 结构（不要输出任何其他内容）：
 {
   "controversies": [
-    { "topic": "争议议题", "bullishView": "看多观点", "bearishView": "看空观点", "arbitration": "仲裁结论", "confidence": 0到100的整数 }
+    { "topic": "争议议题", "bullishView": "看多观点", "bearishView": "看空观点", "arbitration": "仲裁结论", "confidence": 0到100的整数, "flipCondition": "推翻当前仲裁结论的具体量化阈值或事件条件" }
   ],
   "finalOpinion": {
     "arguments": [{ "text": "论点", "confidence": 0-100, "type": "support"或"oppose", "evidenceType": "fact"或"inference"或"hypothesis"或"assumption" }],
@@ -385,7 +415,7 @@ const ARBITRATION_SCHEMA = `请严格返回如下 JSON 结构（不要输出任�
     "keyPoints": ["要点"]
   }
 }
-要求：controversies 3-4 个；finalOpinion.arguments 4-8 条含 support 与 oppose；keyPoints 3-6 条`;
+要求：controversies 3-4 个且每条给出具体可证伪的 flipCondition；finalOpinion.arguments 4-8 条含 support 与 oppose；keyPoints 3-6 条`;
 
 /**
  * 数据仲裁官
@@ -457,12 +487,15 @@ function normalizeArbitration(raw: RawArbitration): {
     ? raw.controversies
         .map((c) => {
           const item = c as Record<string, unknown>;
+          const flipCondition =
+            typeof item.flipCondition === 'string' ? item.flipCondition.trim() : '';
           return {
             topic: String(item.topic || ''),
             bullishView: String(item.bullishView || ''),
             bearishView: String(item.bearishView || ''),
             arbitration: String(item.arbitration || ''),
             confidence: clamp(item.confidence, 0, 100, 60),
+            ...(flipCondition ? { flipCondition } : {}),
           };
         })
         .filter((c) => c.topic && c.arbitration)
