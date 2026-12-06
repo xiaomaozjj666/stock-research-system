@@ -51,6 +51,7 @@
     --border-default: #ddd;
     --border-hover: #bbb;
     --border-color: #ddd;
+    --border-focus: #1a4fa0;
     --text-primary: #111;
     --text-secondary: #333;
     --text-muted: #555;

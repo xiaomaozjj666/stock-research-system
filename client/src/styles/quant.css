@@ -125,6 +125,7 @@
   border-radius: var(--radius-lg);
   padding: var(--space-md);
   text-align: center;
+  min-width: 0;
   transition: border-color var(--duration-normal) var(--ease-out);
 }
 .quant-metric-card:hover {
@@ -754,4 +755,16 @@
 .evidence-tag.hypothesis {
   background: var(--color-warning-dim);
   color: var(--color-warning);
+}
+
+@media (max-width: 768px) {
+  /* quant.css 在 responsive.css 之后加载，此处落移动端两列断点，避免 3 列卡片在 390px 屏下溢出所属面板 */
+  .quant-metrics,
+  .quant-risk-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-sm);
+  }
+  .quant-metric-card {
+    padding: 12px 10px;
+  }
 }

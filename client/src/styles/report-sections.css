@@ -311,7 +311,7 @@
   color: var(--text-primary);
 }
 .debate-ev-pill {
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .debate-arg-conf {
   margin-left: auto;
@@ -712,7 +712,7 @@
 /* ===== Error Banner ===== */
 .error-banner {
   background: var(--color-danger-dim);
-  border: 1px solid rgba(239, 63, 76, 0.2);
+  border: 1px solid rgba(247, 97, 107, 0.22);
   border-radius: var(--radius-md);
   padding: var(--space-md) var(--space-lg);
   color: var(--color-danger);

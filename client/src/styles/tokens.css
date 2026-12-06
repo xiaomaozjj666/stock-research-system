@@ -33,20 +33,21 @@
   --accent: #4c8dff;
   --accent-dim: rgba(76, 141, 255, 0.14);
   --accent-hover: #6da4ff;
-  /* 市场语义（A 股惯例：红涨 / 绿跌）——红=涨·利好·买入，绿=跌·利空·卖出 */
-  --color-positive: #ef3f4c;
-  --color-positive-dim: rgba(239, 63, 76, 0.12);
+  /* 市场语义（A 股惯例：红涨 / 绿跌）——红=涨·利好·买入，绿=跌·利空·卖出
+     亮度已对齐 WCAG AA（>= 4.5:1），覆盖深色卡片悬停态与 *-dim 半透明徽标叠加底色 */
+  --color-positive: #f7616b;
+  --color-positive-dim: rgba(247, 97, 107, 0.12);
   --color-negative: #1fae6e;
   --color-negative-dim: rgba(31, 174, 110, 0.12);
   /* 状态语义（与涨跌解耦，避免红绿歧义） */
   --color-success: #1fae6e;
   --color-success-dim: rgba(31, 174, 110, 0.12);
-  --color-danger: #ef3f4c;
-  --color-danger-dim: rgba(239, 63, 76, 0.12);
+  --color-danger: #f7616b;
+  --color-danger-dim: rgba(247, 97, 107, 0.12);
   --color-warning: #e6a23c;
   --color-warning-dim: rgba(230, 162, 60, 0.12);
-  --color-info: #6f86a8;
-  --color-info-dim: rgba(111, 134, 168, 0.14);
+  --color-info: #859ec2;
+  --color-info-dim: rgba(133, 158, 194, 0.14);
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;

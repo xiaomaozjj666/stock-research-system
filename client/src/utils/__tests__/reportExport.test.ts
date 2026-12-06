@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { generateReportMarkdown } from '../reportExport';
+import {
+  exportVerifiedReportHtml,
+  generateReportHtml,
+  generateReportMarkdown,
+} from '../reportExport';
+import { lintExportedHtml, measureCjkVisualWidth, shouldBlockExport } from '../reportLint';
 import type { AnalysisResult } from '../../types';
 import type { FinancialData, ValuationData } from '../../api/generated';
 import { partial } from '../../test/partial';
@@ -216,5 +221,118 @@ describe('generateReportMarkdown 报告导出', () => {
   it('limitation_explain 为空时不输出「研究局限性」标题（保持既有空值行为）', () => {
     const md = generateReportMarkdown({ ...SAMPLE, limitation_explain: '' });
     expect(md).not.toContain('## 研究局限性');
+  });
+});
+
+describe('generateReportHtml & exportVerifiedReportHtml —— 离线单文件 HTML 导出与 lint 门禁', () => {
+  it('空结果返回空字符串且 exportVerifiedReportHtml 判定 blocked=true', () => {
+    const empty = partial<AnalysisResult>({ stock_pool: [] });
+    expect(generateReportHtml(empty)).toBe('');
+    expect(exportVerifiedReportHtml(empty)).toEqual({ html: '', findings: [], blocked: true });
+  });
+
+  it('完整样本导出的 HTML 通过全部 reportLint 规则（0 error、0 warning）', () => {
+    const rich: AnalysisResult = {
+      ...SAMPLE,
+      dataAsOf: '2026-11-30',
+      generatedAt: '2026-12-01T09:30:00.000Z',
+      stock_pool: [
+        {
+          ...SAMPLE.stock_pool[0],
+          vs_previous: {
+            previous_date: '2026-10-01',
+            previous_rating: '持续观察',
+            previous_score: 81,
+            score_delta: 7,
+            rating_changed: true,
+          },
+          expert_opinions: [
+            ...SAMPLE.stock_pool[0].expert_opinions,
+            {
+              expert: '风控专家',
+              arguments: [{ text: '渠道库存承压', confidence: 78, type: 'oppose' }],
+              overallSentiment: 'bearish',
+              confidence: 78,
+              keyPoints: [],
+            },
+            {
+              expert: '行业专家',
+              arguments: [{ text: '竞争格局稳定', confidence: 70, type: 'support' }],
+              overallSentiment: 'neutral',
+              confidence: 70,
+              keyPoints: [],
+            },
+          ],
+          strategyList: [
+            {
+              ...SAMPLE.stock_pool[0].strategyList![0],
+              backtestWarning: '样本期较短需警惕过拟合',
+            },
+          ],
+        },
+      ],
+    };
+
+    const { html, findings, blocked } = exportVerifiedReportHtml(rich, {
+      strictErrors: true,
+      strictAll: true,
+    });
+    expect(findings).toEqual([]);
+    expect(blocked).toBe(false);
+    expect(html).toContain('<!doctype html>');
+    expect(html).toContain('role="img"');
+    expect(html).toContain('五维评分柱状图');
+    expect(html).toContain('数据截止：2026-11-30 收盘');
+    expect(html).toContain('较上次分析（2026-10-01）');
+    expect(html).toContain('回测警示：样本期较短需警惕过拟合');
+    expect(html).toContain('研究局限性');
+  });
+
+  it('转义特殊字符并抵御 HTML/javascript: 注入，且异常长股票名自动收敛到 CJK 宽度预算', () => {
+    const tricky: AnalysisResult = {
+      ...SAMPLE,
+      limitation_explain: '',
+      stock_pool: [
+        {
+          ...SAMPLE.stock_pool[0],
+          stock_name:
+            '超长测试股份有限公司名称超过三十六个中文字符宽度上限验证截断行为<script>alert(1)</script>',
+          core_summary: '摘要含 <img src="https://evil.test/x.png"> 与 javascript:alert(1) 文本',
+          total_score: Number.NaN,
+          vs_previous: {
+            previous_date: '2026-10-01',
+            previous_rating: '优先跟踪',
+            previous_score: 88,
+            score_delta: -5,
+            rating_changed: false,
+          },
+          strengths: [],
+          expert_opinions: [],
+          controversy_points: [],
+          risk_list: [],
+          scenarios: [],
+          strategyList: [],
+          follow_up_indicators: [],
+        },
+      ],
+    };
+
+    const html = generateReportHtml(tricky);
+    const findings = lintExportedHtml(html);
+    expect(findings).toEqual([]);
+    expect(shouldBlockExport(findings, true, true)).toBe(false);
+    // 原样 HTML/script 标签被安全转义，不成为可执行节点或远程资产
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img src="https://evil.test/x.png">');
+    expect(html).toContain('&lt;script&gt;');
+    // 标题渲染文本（解码实体后）严格在 36 em 预算内且带省略号
+    const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/);
+    expect(titleMatch).not.toBeNull();
+    const decodedTitle = titleMatch![1]
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    expect(decodedTitle.endsWith('…')).toBe(true);
+    expect(measureCjkVisualWidth(decodedTitle)).toBeLessThanOrEqual(36);
   });
 });
