@@ -100,6 +100,167 @@ export type AuditReport = {
   overfitAudit?: OverfitAudit;
 };
 
+export type AutoResearchBudget = {
+  /**
+   * 最大迭代次数
+   * 约束：最小 1；最大 100
+   */
+  maxIterations: number;
+  /**
+   * 最大执行时长（毫秒）
+   * 约束：最小 100；最大 60000
+   */
+  maxDurationMs: number;
+};
+
+export type AutoResearchCscvSummary = {
+  pbo: number;
+  nCombinations: number;
+  numBlocks: number;
+  numStrategies: number;
+  passed: boolean;
+  maxPbo: number;
+};
+
+export type AutoResearchGates = {
+  /** Walk-Forward 样本外比率下限 */
+  minWalkForwardRatio: number;
+  /** 最大回撤上限（百分比） */
+  maxDrawdown: number;
+  /** Deflated Sharpe Ratio 下限 ∈ [0,1] */
+  minDsr: number;
+  /** Probabilistic Sharpe Ratio 下限 ∈ [0,1] */
+  minPsr: number;
+  /** 最小有效样本量 */
+  minSamples: number;
+  /** 是否强制要求 CSCV 过拟合检验通过 */
+  requireCscvPass: boolean;
+  /** CSCV PBO 过拟合概率上限 ∈ (0,1] */
+  maxPbo: number;
+};
+
+export type AutoResearchHypothesis = {
+  id: string;
+  label: string;
+  kind: 'strategy' | 'factor';
+  strategyType?: 'ma_cross' | 'momentum' | 'mean_reversion';
+  params?: Record<string, number>;
+  /** 因子 DSL 表达式（factor 模式） */
+  expression?: string;
+  /** 假设提出理由 */
+  rationale?: string;
+};
+
+export type AutoResearchIterationMetrics = {
+  objectiveScore: number;
+  sharpeRatio: number;
+  calmarRatio: number;
+  icIr: number | null;
+  icMean: number | null;
+  walkForwardRatio: number;
+  walkForwardFolds: number;
+  maxDrawdown: number;
+  annualizedReturn: number;
+  totalReturn: number;
+  psr: number;
+  dsr: number;
+  cscvPbo: number | null;
+  samples: number;
+  tradeCount: number;
+};
+
+export type AutoResearchIterationRecord = {
+  iteration: number;
+  hypothesis: AutoResearchHypothesis;
+  metrics: AutoResearchIterationMetrics;
+  decision: 'keep' | 'discard';
+  promoted: boolean;
+  failedGates: string[];
+  reason: string;
+  durationMs: number;
+};
+
+export type AutoResearchLedgerSummary = {
+  totalRuns: number;
+  totalIterations: number;
+  totalKept: number;
+  totalDiscarded: number;
+  keepRate: number;
+  lastRunAt: string | null;
+  lastProgramName: string | null;
+  bestIncumbentScore: number | null;
+};
+
+export type AutoResearchParameterGrid = {
+  strategyType: 'ma_cross' | 'momentum' | 'mean_reversion';
+  params: Record<string, number[]>;
+};
+
+export type AutoResearchParseResult = {
+  valid: boolean;
+  program: AutoResearchProgram | null;
+  errors: string[];
+  warnings: string[];
+  /** 展开并去重后的候选总数 */
+  expandedHypotheses: number;
+};
+
+export type AutoResearchProgram = {
+  name: string;
+  description?: string;
+  objective: 'sharpe' | 'ic_ir' | 'calmar' | 'composite';
+  mode: 'strategy' | 'factor';
+  budget: AutoResearchBudget;
+  gates: AutoResearchGates;
+  hypotheses: AutoResearchHypothesis[];
+  parameterGrid?: AutoResearchParameterGrid;
+};
+
+export type AutoResearchRunRecord = {
+  id: string;
+  createdAt: string;
+  programName: string;
+  objective: 'sharpe' | 'ic_ir' | 'calmar' | 'composite';
+  mode: 'strategy' | 'factor';
+  stockCode?: string;
+  budget: AutoResearchBudget;
+  gates: AutoResearchGates;
+  incumbent: AutoResearchIterationRecord | null;
+  iterations: AutoResearchIterationRecord[];
+  summary: {
+    totalCandidates: number;
+    evaluated: number;
+    kept: number;
+    discarded: number;
+    durationMs: number;
+    stopReason: 'completed' | 'budget_iterations' | 'budget_duration' | 'no_hypotheses';
+  };
+  cscv: AutoResearchCscvSummary | null;
+};
+
+export type AutoResearchRunResult = {
+  runId: string;
+  createdAt: string;
+  program: AutoResearchProgram;
+  mode: 'strategy' | 'factor';
+  stockCode: string;
+  dryRun: boolean;
+  ledgerSaved: boolean;
+  incumbent: AutoResearchIterationRecord | null;
+  iterations: AutoResearchIterationRecord[];
+  summary: {
+    totalCandidates: number;
+    evaluated: number;
+    kept: number;
+    discarded: number;
+    durationMs: number;
+    stopReason: 'completed' | 'budget_iterations' | 'budget_duration' | 'no_hypotheses';
+  };
+  cscv: AutoResearchCscvSummary | null;
+  /** 本次运行的可复现 Markdown 实验报告 */
+  markdownReport: string;
+};
+
 export type BacktestComparison = {
   /** 逐指标对比（7 项固定口径） */
   metrics: MetricDelta[];
@@ -275,6 +436,50 @@ export type CalculationError = {
   claimedValue: string;
   /** 不一致的说明 */
   discrepancy: string;
+};
+
+export type ChannelBreakdownItem = {
+  channel: string;
+  count: number;
+  weightShare: number;
+  avgPolarity: number;
+  weightedPolarity: number;
+  avgFreshness: number;
+  totalEngagement: {
+    likes: number;
+    replies: number;
+    views: number;
+  };
+};
+
+export type ChannelSentimentSummary = {
+  symbol: string | null;
+  symbols: string[];
+  received: number;
+  accepted: number;
+  deduplicated: number;
+  rejected: number;
+  rejectedItems: {
+    index: number;
+    reason: string;
+  }[];
+  polarity: number;
+  sentimentZ: number;
+  bullishRatio: number;
+  freshness: number;
+  weightedImpact: number;
+  hasNews: boolean;
+  channels: ChannelBreakdownItem[];
+  items: IngestedChannelItem[];
+  newsSignal: NewsSignal;
+  newsOverlay: {
+    polarity: number;
+    since?: string;
+    items?: {
+      publishedAt: string;
+      polarity: number;
+    }[];
+  } | null;
 };
 
 export type ChartConfig = {
@@ -691,6 +896,27 @@ export type ExternalApiProbe = {
   checkedAt: string;
   /** true=结论来自 memo，本次未真正外呼 */
   cached: boolean;
+};
+
+export type ExternalChannelRecord = {
+  /** 渠道标识：xueqiu / announcement / research 或自定义 */
+  channel: string;
+  /** 标的代码（支持 600519 / SH600519 / AAPL 等） */
+  symbol: string;
+  title: string;
+  summary?: string;
+  /** ISO 日期或 datetime 字符串 */
+  publishedAt: string;
+  /** 原始链接（仅接受 http/https） */
+  url?: string;
+  author?: string;
+  engagement?: {
+    likes?: number;
+    replies?: number;
+    views?: number;
+  };
+  /** 可选上游预标注极性 ∈ [-1, 1] */
+  rawSentiment?: number;
 };
 
 export type FactorAlphaBeta = {
@@ -1120,6 +1346,29 @@ export type IndustryBoard = {
   name: string;
 };
 
+export type IngestedChannelItem = {
+  id: string;
+  channel: string;
+  symbol: string;
+  title: string;
+  summary?: string;
+  publishedAt: string;
+  url?: string;
+  author?: string;
+  engagement: {
+    likes: number;
+    replies: number;
+    views: number;
+  };
+  polarity: number;
+  sentimentSource: 'raw' | 'lexicon';
+  channelWeight: number;
+  engagementBoost: number;
+  recencyWeight: number;
+  effectiveWeight: number;
+  ageDays: number;
+};
+
 export type IntlFundamentals = {
   code: string;
   market: 'HK' | 'US';
@@ -1222,8 +1471,15 @@ export type NewsSignal = {
     publishedAt: string;
     source?: string;
     polarity?: number;
+    /** 可选相对权重（>0，默认 1） */
+    weight?: number;
   }[];
   hasNews: boolean;
+  /** 严格时序情绪点列表（供回测 newsOverlay.items 复用） */
+  timeline?: {
+    publishedAt: string;
+    polarity: number;
+  }[];
 };
 
 export type OkResult = {
@@ -3183,6 +3439,113 @@ export type GETApiQuantAnnouncementsParams = {
 };
 
 /**
+ * 查询自主研究历史台账（JSON + Markdown）
+ * 成功响应（HTTP 200）
+ * 端点：GET /api/quant/autoresearch/ledger
+ */
+export type GETApiQuantAutoresearchLedgerResponse = {
+  limit: number;
+  items: AutoResearchRunRecord[];
+  summary: AutoResearchLedgerSummary;
+  /** 可复现 Markdown 台账全文 */
+  markdown: string;
+};
+
+/**
+ * 查询自主研究历史台账（JSON + Markdown）
+ * 路径/查询参数
+ * 端点：GET /api/quant/autoresearch/ledger
+ */
+export type GETApiQuantAutoresearchLedgerParams = {
+  /**
+   * 返回最近运行记录条数（默认 20，上限 200）
+   * 约束：最小 1；最大 200
+   */
+  limit?: number;
+};
+
+/**
+ * 解析并校验声明式 program.md 研究计划
+ * POST/PUT 等请求体
+ * 端点：POST /api/quant/autoresearch/parse
+ */
+export type POSTApiQuantAutoresearchParseRequestBody = {
+  /** 声明式 program.md 原文（≤64KB） */
+  markdown: string;
+};
+
+/**
+ * 解析并校验声明式 program.md 研究计划
+ * 支持 YAML frontmatter、Markdown 分节标题（Budget / Gates / Hypotheses / Parameter Grid），并预校验所有因子 DSL 表达式与参数网格展开。
+ * 成功响应（HTTP 200）
+ * 端点：POST /api/quant/autoresearch/parse
+ */
+export type POSTApiQuantAutoresearchParseResponse = AutoResearchParseResult;
+
+/**
+ * 执行声明式自主研究循环（AutoResearch Loop）
+ * POST/PUT 等请求体
+ * 端点：POST /api/quant/autoresearch/run
+ */
+export type POSTApiQuantAutoresearchRunRequestBody = {
+  /** 可选 program.md 原文，缺省采用内置默认模板 */
+  markdown?: string;
+  /**
+   * 6 位 A 股股票代码，如 600519
+   * 约束：需匹配 ^\d{6}$
+   */
+  stockCode?: string;
+  /**
+   * 拉取真实 K 线时的起始日期
+   * 约束：格式 date
+   */
+  startDate?: string;
+  /**
+   * 拉取真实 K 线时的结束日期
+   * 约束：格式 date
+   */
+  endDate?: string;
+  /** 可选内联 OHLCV K 线序列（策略模式离线确定性运行） */
+  ohlcv?: {
+    date: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }[];
+  /** 可选因子截面观测面板（因子模式离线运行） */
+  observations?: Record<string, unknown>[];
+  /** 可选多标的 OHLCV 面板（因子 DSL 表达式自动求值） */
+  panel?: {
+    symbol: string;
+    bars: Record<string, unknown>[];
+  }[];
+  /** true=演练模式，不写入台账 */
+  dryRun?: boolean;
+};
+
+/**
+ * 执行声明式自主研究循环（AutoResearch Loop）
+ * 解析 `program.md` 后按预算有界迭代评估每个候选假设，严格执行 Walk-Forward / 最大回撤 / DSR / PSR / CSCV 过拟合门禁，显式做出 keep/discard 决策并将迭代留痕写入 JSON + Markdown 双格式台账（dryRun=true 时不落盘）。
+ * 成功响应（HTTP 200）
+ * 端点：POST /api/quant/autoresearch/run
+ */
+export type POSTApiQuantAutoresearchRunResponse = AutoResearchRunResult;
+
+/**
+ * 获取内置声明式 program.md 研究计划模板
+ * 返回开箱即用的 `program.md` Markdown 模板及其解析结果。
+ * 成功响应（HTTP 200）
+ * 端点：GET /api/quant/autoresearch/template
+ */
+export type GETApiQuantAutoresearchTemplateResponse = {
+  /** 内置 program.md 原文 */
+  template: string;
+  parsed: AutoResearchProgram;
+};
+
+/**
  * 研究简报列表（倒序）
  * 成功响应（HTTP 200）
  * 端点：GET /api/quant/digests
@@ -3461,6 +3824,33 @@ export type GETApiQuantHealthResponse = Preflight & {
     detail?: string;
   };
 };
+
+/**
+ * 结构化外部金融渠道接入与情绪聚合（雪球 / 公告 / 研报等）
+ * POST/PUT 等请求体
+ * 端点：POST /api/quant/news/ingest-channel
+ */
+export type POSTApiQuantNewsIngestChannelRequestBody = {
+  /**
+   * 外部渠道结构化记录数组（1-500 条）
+   * 约束：最少 1 项；最多 500 项
+   */
+  records: ExternalChannelRecord[];
+  /** 可选标的过滤（仅聚合归属该标的的记录） */
+  symbol?: string;
+  /** 可选参考时间（ISO 日期或 epoch 毫秒，供离线/复现评估） */
+  now?: string | number;
+  /** 可选渠道权威权重覆盖（值为有限正数） */
+  channelWeights?: Record<string, number>;
+};
+
+/**
+ * 结构化外部金融渠道接入与情绪聚合（雪球 / 公告 / 研报等）
+ * 跨仓库桥接 web-crawler Agent-Reach 渠道记录：校验、去重、渠道权威度与互动度感知的时效衰减打分，并经 aggregateNewsSentiment 聚合为可直接喂入因子/回测/催化管线的 ChannelSentimentSummary。
+ * 成功响应（HTTP 200）
+ * 端点：POST /api/quant/news/ingest-channel
+ */
+export type POSTApiQuantNewsIngestChannelResponse = ChannelSentimentSummary;
 
 /**
  * 个股研究记忆（历史结论与追踪指标）

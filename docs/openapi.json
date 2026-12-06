@@ -240,6 +240,567 @@
         ],
         "type": "object"
       },
+      "AutoResearchBudget": {
+        "properties": {
+          "maxDurationMs": {
+            "description": "最大执行时长（毫秒）",
+            "maximum": 60000,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "maxIterations": {
+            "description": "最大迭代次数",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["maxIterations", "maxDurationMs"],
+        "type": "object"
+      },
+      "AutoResearchCscvSummary": {
+        "properties": {
+          "maxPbo": {
+            "type": "number"
+          },
+          "nCombinations": {
+            "type": "integer"
+          },
+          "numBlocks": {
+            "type": "integer"
+          },
+          "numStrategies": {
+            "type": "integer"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "pbo": {
+            "type": "number"
+          }
+        },
+        "required": ["pbo", "nCombinations", "numBlocks", "numStrategies", "passed", "maxPbo"],
+        "type": "object"
+      },
+      "AutoResearchGates": {
+        "properties": {
+          "maxDrawdown": {
+            "description": "最大回撤上限（百分比）",
+            "type": "number"
+          },
+          "maxPbo": {
+            "description": "CSCV PBO 过拟合概率上限 ∈ (0,1]",
+            "type": "number"
+          },
+          "minDsr": {
+            "description": "Deflated Sharpe Ratio 下限 ∈ [0,1]",
+            "type": "number"
+          },
+          "minPsr": {
+            "description": "Probabilistic Sharpe Ratio 下限 ∈ [0,1]",
+            "type": "number"
+          },
+          "minSamples": {
+            "description": "最小有效样本量",
+            "type": "integer"
+          },
+          "minWalkForwardRatio": {
+            "description": "Walk-Forward 样本外比率下限",
+            "type": "number"
+          },
+          "requireCscvPass": {
+            "description": "是否强制要求 CSCV 过拟合检验通过",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "minWalkForwardRatio",
+          "maxDrawdown",
+          "minDsr",
+          "minPsr",
+          "minSamples",
+          "requireCscvPass",
+          "maxPbo"
+        ],
+        "type": "object"
+      },
+      "AutoResearchHypothesis": {
+        "properties": {
+          "expression": {
+            "description": "因子 DSL 表达式（factor 模式）",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["strategy", "factor"],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "rationale": {
+            "description": "假设提出理由",
+            "type": "string"
+          },
+          "strategyType": {
+            "enum": ["ma_cross", "momentum", "mean_reversion"],
+            "type": "string"
+          }
+        },
+        "required": ["id", "label", "kind"],
+        "type": "object"
+      },
+      "AutoResearchIterationMetrics": {
+        "properties": {
+          "annualizedReturn": {
+            "type": "number"
+          },
+          "calmarRatio": {
+            "type": "number"
+          },
+          "cscvPbo": {
+            "type": ["number", "null"]
+          },
+          "dsr": {
+            "type": "number"
+          },
+          "icIr": {
+            "type": ["number", "null"]
+          },
+          "icMean": {
+            "type": ["number", "null"]
+          },
+          "maxDrawdown": {
+            "type": "number"
+          },
+          "objectiveScore": {
+            "type": "number"
+          },
+          "psr": {
+            "type": "number"
+          },
+          "samples": {
+            "type": "integer"
+          },
+          "sharpeRatio": {
+            "type": "number"
+          },
+          "totalReturn": {
+            "type": "number"
+          },
+          "tradeCount": {
+            "type": "integer"
+          },
+          "walkForwardFolds": {
+            "type": "integer"
+          },
+          "walkForwardRatio": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "objectiveScore",
+          "sharpeRatio",
+          "calmarRatio",
+          "icIr",
+          "icMean",
+          "walkForwardRatio",
+          "walkForwardFolds",
+          "maxDrawdown",
+          "annualizedReturn",
+          "totalReturn",
+          "psr",
+          "dsr",
+          "cscvPbo",
+          "samples",
+          "tradeCount"
+        ],
+        "type": "object"
+      },
+      "AutoResearchIterationRecord": {
+        "properties": {
+          "decision": {
+            "enum": ["keep", "discard"],
+            "type": "string"
+          },
+          "durationMs": {
+            "type": "number"
+          },
+          "failedGates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hypothesis": {
+            "$ref": "#/components/schemas/AutoResearchHypothesis"
+          },
+          "iteration": {
+            "type": "integer"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/AutoResearchIterationMetrics"
+          },
+          "promoted": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "iteration",
+          "hypothesis",
+          "metrics",
+          "decision",
+          "promoted",
+          "failedGates",
+          "reason",
+          "durationMs"
+        ],
+        "type": "object"
+      },
+      "AutoResearchLedgerSummary": {
+        "properties": {
+          "bestIncumbentScore": {
+            "type": ["number", "null"]
+          },
+          "keepRate": {
+            "type": "number"
+          },
+          "lastProgramName": {
+            "type": ["string", "null"]
+          },
+          "lastRunAt": {
+            "type": ["string", "null"]
+          },
+          "totalDiscarded": {
+            "type": "integer"
+          },
+          "totalIterations": {
+            "type": "integer"
+          },
+          "totalKept": {
+            "type": "integer"
+          },
+          "totalRuns": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalRuns",
+          "totalIterations",
+          "totalKept",
+          "totalDiscarded",
+          "keepRate",
+          "lastRunAt",
+          "lastProgramName",
+          "bestIncumbentScore"
+        ],
+        "type": "object"
+      },
+      "AutoResearchParameterGrid": {
+        "properties": {
+          "params": {
+            "additionalProperties": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "strategyType": {
+            "enum": ["ma_cross", "momentum", "mean_reversion"],
+            "type": "string"
+          }
+        },
+        "required": ["strategyType", "params"],
+        "type": "object"
+      },
+      "AutoResearchParseResult": {
+        "properties": {
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expandedHypotheses": {
+            "description": "展开并去重后的候选总数",
+            "type": "integer"
+          },
+          "program": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchProgram"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["valid", "program", "errors", "warnings", "expandedHypotheses"],
+        "type": "object"
+      },
+      "AutoResearchProgram": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/AutoResearchBudget"
+          },
+          "description": {
+            "type": "string"
+          },
+          "gates": {
+            "$ref": "#/components/schemas/AutoResearchGates"
+          },
+          "hypotheses": {
+            "items": {
+              "$ref": "#/components/schemas/AutoResearchHypothesis"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "enum": ["strategy", "factor"],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "objective": {
+            "enum": ["sharpe", "ic_ir", "calmar", "composite"],
+            "type": "string"
+          },
+          "parameterGrid": {
+            "$ref": "#/components/schemas/AutoResearchParameterGrid"
+          }
+        },
+        "required": ["name", "objective", "mode", "budget", "gates", "hypotheses"],
+        "type": "object"
+      },
+      "AutoResearchRunRecord": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/AutoResearchBudget"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "cscv": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchCscvSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gates": {
+            "$ref": "#/components/schemas/AutoResearchGates"
+          },
+          "id": {
+            "type": "string"
+          },
+          "incumbent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchIterationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "iterations": {
+            "items": {
+              "$ref": "#/components/schemas/AutoResearchIterationRecord"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "enum": ["strategy", "factor"],
+            "type": "string"
+          },
+          "objective": {
+            "enum": ["sharpe", "ic_ir", "calmar", "composite"],
+            "type": "string"
+          },
+          "programName": {
+            "type": "string"
+          },
+          "stockCode": {
+            "type": "string"
+          },
+          "summary": {
+            "properties": {
+              "discarded": {
+                "type": "integer"
+              },
+              "durationMs": {
+                "type": "number"
+              },
+              "evaluated": {
+                "type": "integer"
+              },
+              "kept": {
+                "type": "integer"
+              },
+              "stopReason": {
+                "enum": ["completed", "budget_iterations", "budget_duration", "no_hypotheses"],
+                "type": "string"
+              },
+              "totalCandidates": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "totalCandidates",
+              "evaluated",
+              "kept",
+              "discarded",
+              "durationMs",
+              "stopReason"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "createdAt",
+          "programName",
+          "objective",
+          "mode",
+          "budget",
+          "gates",
+          "incumbent",
+          "iterations",
+          "summary",
+          "cscv"
+        ],
+        "type": "object"
+      },
+      "AutoResearchRunResult": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "cscv": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchCscvSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "incumbent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchIterationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "iterations": {
+            "items": {
+              "$ref": "#/components/schemas/AutoResearchIterationRecord"
+            },
+            "type": "array"
+          },
+          "ledgerSaved": {
+            "type": "boolean"
+          },
+          "markdownReport": {
+            "description": "本次运行的可复现 Markdown 实验报告",
+            "type": "string"
+          },
+          "mode": {
+            "enum": ["strategy", "factor"],
+            "type": "string"
+          },
+          "program": {
+            "$ref": "#/components/schemas/AutoResearchProgram"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "stockCode": {
+            "type": "string"
+          },
+          "summary": {
+            "properties": {
+              "discarded": {
+                "type": "integer"
+              },
+              "durationMs": {
+                "type": "number"
+              },
+              "evaluated": {
+                "type": "integer"
+              },
+              "kept": {
+                "type": "integer"
+              },
+              "stopReason": {
+                "enum": ["completed", "budget_iterations", "budget_duration", "no_hypotheses"],
+                "type": "string"
+              },
+              "totalCandidates": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "totalCandidates",
+              "evaluated",
+              "kept",
+              "discarded",
+              "durationMs",
+              "stopReason"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "runId",
+          "createdAt",
+          "program",
+          "mode",
+          "stockCode",
+          "dryRun",
+          "ledgerSaved",
+          "incumbent",
+          "iterations",
+          "summary",
+          "cscv",
+          "markdownReport"
+        ],
+        "type": "object"
+      },
       "BacktestComparison": {
         "properties": {
           "alphaAnnualized": {
@@ -697,6 +1258,180 @@
           "recomputedValue",
           "claimedValue",
           "discrepancy"
+        ],
+        "type": "object"
+      },
+      "ChannelBreakdownItem": {
+        "properties": {
+          "avgFreshness": {
+            "type": "number"
+          },
+          "avgPolarity": {
+            "type": "number"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "totalEngagement": {
+            "properties": {
+              "likes": {
+                "type": "integer"
+              },
+              "replies": {
+                "type": "integer"
+              },
+              "views": {
+                "type": "integer"
+              }
+            },
+            "required": ["likes", "replies", "views"],
+            "type": "object"
+          },
+          "weightShare": {
+            "type": "number"
+          },
+          "weightedPolarity": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "channel",
+          "count",
+          "weightShare",
+          "avgPolarity",
+          "weightedPolarity",
+          "avgFreshness",
+          "totalEngagement"
+        ],
+        "type": "object"
+      },
+      "ChannelSentimentSummary": {
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          },
+          "bullishRatio": {
+            "type": "number"
+          },
+          "channels": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelBreakdownItem"
+            },
+            "type": "array"
+          },
+          "deduplicated": {
+            "type": "integer"
+          },
+          "freshness": {
+            "type": "number"
+          },
+          "hasNews": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IngestedChannelItem"
+            },
+            "type": "array"
+          },
+          "newsOverlay": {
+            "oneOf": [
+              {
+                "properties": {
+                  "items": {
+                    "items": {
+                      "properties": {
+                        "polarity": {
+                          "type": "number"
+                        },
+                        "publishedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["publishedAt", "polarity"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "polarity": {
+                    "type": "number"
+                  },
+                  "since": {
+                    "type": "string"
+                  }
+                },
+                "required": ["polarity"],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "newsSignal": {
+            "$ref": "#/components/schemas/NewsSignal"
+          },
+          "polarity": {
+            "type": "number"
+          },
+          "received": {
+            "type": "integer"
+          },
+          "rejected": {
+            "type": "integer"
+          },
+          "rejectedItems": {
+            "items": {
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["index", "reason"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "sentimentZ": {
+            "type": "number"
+          },
+          "symbol": {
+            "type": ["string", "null"]
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "weightedImpact": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "symbol",
+          "symbols",
+          "received",
+          "accepted",
+          "deduplicated",
+          "rejected",
+          "rejectedItems",
+          "polarity",
+          "sentimentZ",
+          "bullishRatio",
+          "freshness",
+          "weightedImpact",
+          "hasNews",
+          "channels",
+          "items",
+          "newsSignal",
+          "newsOverlay"
         ],
         "type": "object"
       },
@@ -1826,6 +2561,55 @@
           }
         },
         "required": ["status", "checkedAt", "cached"],
+        "type": "object"
+      },
+      "ExternalChannelRecord": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "channel": {
+            "description": "渠道标识：xueqiu / announcement / research 或自定义",
+            "type": "string"
+          },
+          "engagement": {
+            "properties": {
+              "likes": {
+                "type": "number"
+              },
+              "replies": {
+                "type": "number"
+              },
+              "views": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "publishedAt": {
+            "description": "ISO 日期或 datetime 字符串",
+            "type": "string"
+          },
+          "rawSentiment": {
+            "description": "可选上游预标注极性 ∈ [-1, 1]",
+            "type": "number"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "symbol": {
+            "description": "标的代码（支持 600519 / SH600519 / AAPL 等）",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "description": "原始链接（仅接受 http/https）",
+            "type": "string"
+          }
+        },
+        "required": ["channel", "symbol", "title", "publishedAt"],
         "type": "object"
       },
       "FactorAlphaBeta": {
@@ -3076,6 +3860,87 @@
         "required": ["code", "name"],
         "type": "object"
       },
+      "IngestedChannelItem": {
+        "properties": {
+          "ageDays": {
+            "type": "number"
+          },
+          "author": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "channelWeight": {
+            "type": "number"
+          },
+          "effectiveWeight": {
+            "type": "number"
+          },
+          "engagement": {
+            "properties": {
+              "likes": {
+                "type": "integer"
+              },
+              "replies": {
+                "type": "integer"
+              },
+              "views": {
+                "type": "integer"
+              }
+            },
+            "required": ["likes", "replies", "views"],
+            "type": "object"
+          },
+          "engagementBoost": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "polarity": {
+            "type": "number"
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "recencyWeight": {
+            "type": "number"
+          },
+          "sentimentSource": {
+            "enum": ["raw", "lexicon"],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "channel",
+          "symbol",
+          "title",
+          "publishedAt",
+          "engagement",
+          "polarity",
+          "sentimentSource",
+          "channelWeight",
+          "engagementBoost",
+          "recencyWeight",
+          "effectiveWeight",
+          "ageDays"
+        ],
+        "type": "object"
+      },
       "IntlFundamentals": {
         "properties": {
           "code": {
@@ -3326,6 +4191,10 @@
                 },
                 "title": {
                   "type": "string"
+                },
+                "weight": {
+                  "description": "可选相对权重（>0，默认 1）",
+                  "type": "number"
                 }
               },
               "required": ["id", "title", "publishedAt"],
@@ -3342,6 +4211,22 @@
           },
           "sentimentZ": {
             "type": "number"
+          },
+          "timeline": {
+            "description": "严格时序情绪点列表（供回测 newsOverlay.items 复用）",
+            "items": {
+              "properties": {
+                "polarity": {
+                  "type": "number"
+                },
+                "publishedAt": {
+                  "type": "string"
+                }
+              },
+              "required": ["publishedAt", "polarity"],
+              "type": "object"
+            },
+            "type": "array"
           },
           "weightedImpact": {
             "type": "number"
@@ -9156,6 +10041,352 @@
         "tags": ["quant"]
       }
     },
+    "/api/quant/autoresearch/ledger": {
+      "get": {
+        "parameters": [
+          {
+            "description": "返回最近运行记录条数（默认 20，上限 200）",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/AutoResearchRunRecord"
+                      },
+                      "type": "array"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    },
+                    "markdown": {
+                      "description": "可复现 Markdown 台账全文",
+                      "type": "string"
+                    },
+                    "summary": {
+                      "$ref": "#/components/schemas/AutoResearchLedgerSummary"
+                    }
+                  },
+                  "required": ["limit", "items", "summary", "markdown"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "{ limit, items, summary, markdown }"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "触发限流"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "读取自主研究台账失败"
+          }
+        },
+        "summary": "查询自主研究历史台账（JSON + Markdown）",
+        "tags": ["quant"]
+      }
+    },
+    "/api/quant/autoresearch/parse": {
+      "post": {
+        "description": "支持 YAML frontmatter、Markdown 分节标题（Budget / Gates / Hypotheses / Parameter Grid），并预校验所有因子 DSL 表达式与参数网格展开。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "markdown": {
+                    "description": "声明式 program.md 原文（≤64KB）",
+                    "type": "string"
+                  }
+                },
+                "required": ["markdown"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResearchParseResult"
+                }
+              }
+            },
+            "description": "解析结果（valid / program / errors / warnings / expandedHypotheses）"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "markdown 缺失或为空"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "markdown 超过 64KB 上限"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "触发限流"
+          }
+        },
+        "summary": "解析并校验声明式 program.md 研究计划",
+        "tags": ["quant"]
+      }
+    },
+    "/api/quant/autoresearch/run": {
+      "post": {
+        "description": "解析 `program.md` 后按预算有界迭代评估每个候选假设，严格执行 Walk-Forward / 最大回撤 / DSR / PSR / CSCV 过拟合门禁，显式做出 keep/discard 决策并将迭代留痕写入 JSON + Markdown 双格式台账（dryRun=true 时不落盘）。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "dryRun": {
+                    "description": "true=演练模式，不写入台账",
+                    "type": "boolean"
+                  },
+                  "endDate": {
+                    "description": "拉取真实 K 线时的结束日期",
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "markdown": {
+                    "description": "可选 program.md 原文，缺省采用内置默认模板",
+                    "type": "string"
+                  },
+                  "observations": {
+                    "description": "可选因子截面观测面板（因子模式离线运行）",
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "ohlcv": {
+                    "description": "可选内联 OHLCV K 线序列（策略模式离线确定性运行）",
+                    "items": {
+                      "properties": {
+                        "close": {
+                          "type": "number"
+                        },
+                        "date": {
+                          "type": "string"
+                        },
+                        "high": {
+                          "type": "number"
+                        },
+                        "low": {
+                          "type": "number"
+                        },
+                        "open": {
+                          "type": "number"
+                        },
+                        "volume": {
+                          "type": "number"
+                        }
+                      },
+                      "required": ["date", "open", "high", "low", "close", "volume"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "panel": {
+                    "description": "可选多标的 OHLCV 面板（因子 DSL 表达式自动求值）",
+                    "items": {
+                      "properties": {
+                        "bars": {
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "symbol": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["symbol", "bars"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "startDate": {
+                    "description": "拉取真实 K 线时的起始日期",
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "stockCode": {
+                    "description": "6 位 A 股股票代码，如 600519",
+                    "examples": ["600519"],
+                    "pattern": "^\\d{6}$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResearchRunResult"
+                }
+              }
+            },
+            "description": "本次自主研究运行结果、现任最优、逐轮决策与 Markdown 报告"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "program.md 非法或缺少有效数据输入"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "输入规模超过上限"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "无法获取真实 K 线数据或命中模拟数据闸门"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "触发限流"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "自主研究循环执行失败"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "合规熔断触发"
+          }
+        },
+        "summary": "执行声明式自主研究循环（AutoResearch Loop）",
+        "tags": ["quant"]
+      }
+    },
+    "/api/quant/autoresearch/template": {
+      "get": {
+        "description": "返回开箱即用的 `program.md` Markdown 模板及其解析结果。",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "parsed": {
+                      "$ref": "#/components/schemas/AutoResearchProgram"
+                    },
+                    "template": {
+                      "description": "内置 program.md 原文",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["template", "parsed"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "{ template, parsed }"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "触发限流"
+          }
+        },
+        "summary": "获取内置声明式 program.md 研究计划模板",
+        "tags": ["quant"]
+      }
+    },
     "/api/quant/digests": {
       "get": {
         "parameters": [
@@ -10137,6 +11368,120 @@
         },
         "summary": "量化侧上游预检（行情源 / LLM / 缓存 / 增强通道）",
         "tags": ["system"]
+      }
+    },
+    "/api/quant/news/ingest-channel": {
+      "post": {
+        "description": "跨仓库桥接 web-crawler Agent-Reach 渠道记录：校验、去重、渠道权威度与互动度感知的时效衰减打分，并经 aggregateNewsSentiment 聚合为可直接喂入因子/回测/催化管线的 ChannelSentimentSummary。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "channelWeights": {
+                    "additionalProperties": {
+                      "type": "number"
+                    },
+                    "description": "可选渠道权威权重覆盖（值为有限正数）",
+                    "type": "object"
+                  },
+                  "now": {
+                    "description": "可选参考时间（ISO 日期或 epoch 毫秒，供离线/复现评估）",
+                    "oneOf": [
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "records": {
+                    "description": "外部渠道结构化记录数组（1-500 条）",
+                    "items": {
+                      "$ref": "#/components/schemas/ExternalChannelRecord"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "symbol": {
+                    "description": "可选标的过滤（仅聚合归属该标的的记录）",
+                    "type": "string"
+                  }
+                },
+                "required": ["records"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelSentimentSummary"
+                }
+              }
+            },
+            "description": "ChannelSentimentSummary（含渠道拆分、去重统计、NewsSignal 与 newsOverlay）"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "records 缺失/为空，或 now / channelWeights / symbol 参数非法"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "records 超过上限（500）"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "触发限流"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "外部金融渠道接入失败"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "合规熔断触发"
+          }
+        },
+        "summary": "结构化外部金融渠道接入与情绪聚合（雪球 / 公告 / 研报等）",
+        "tags": ["quant"]
       }
     },
     "/api/quant/research-memory/{code}": {

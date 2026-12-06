@@ -1730,4 +1730,502 @@ export const quantSchemas = {
     },
     required: ['total', 'kept', 'bySource', 'lastAt', 'keptExpectedFalse', 'keptOosShare'],
   },
+
+  /* ===== 声明式自主研究循环（AutoResearch）与外部金融渠道接入 ===== */
+
+  /** 自主研究预算约束（program.md ## Budget） */
+  AutoResearchBudget: {
+    type: 'object',
+    properties: {
+      maxIterations: { type: 'integer', minimum: 1, maximum: 100, description: '最大迭代次数' },
+      maxDurationMs: {
+        type: 'integer',
+        minimum: 100,
+        maximum: 60000,
+        description: '最大执行时长（毫秒）',
+      },
+    },
+    required: ['maxIterations', 'maxDurationMs'],
+  },
+
+  /** 自主研究过拟合与稳健性门禁阈值（program.md ## Gates） */
+  AutoResearchGates: {
+    type: 'object',
+    properties: {
+      minWalkForwardRatio: { type: 'number', description: 'Walk-Forward 样本外比率下限' },
+      maxDrawdown: { type: 'number', description: '最大回撤上限（百分比）' },
+      minDsr: { type: 'number', description: 'Deflated Sharpe Ratio 下限 ∈ [0,1]' },
+      minPsr: { type: 'number', description: 'Probabilistic Sharpe Ratio 下限 ∈ [0,1]' },
+      minSamples: { type: 'integer', description: '最小有效样本量' },
+      requireCscvPass: { type: 'boolean', description: '是否强制要求 CSCV 过拟合检验通过' },
+      maxPbo: { type: 'number', description: 'CSCV PBO 过拟合概率上限 ∈ (0,1]' },
+    },
+    required: [
+      'minWalkForwardRatio',
+      'maxDrawdown',
+      'minDsr',
+      'minPsr',
+      'minSamples',
+      'requireCscvPass',
+      'maxPbo',
+    ],
+  },
+
+  /** 单个自主研究候选假设 */
+  AutoResearchHypothesis: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      label: { type: 'string' },
+      kind: { type: 'string', enum: ['strategy', 'factor'] },
+      strategyType: { type: 'string', enum: ['ma_cross', 'momentum', 'mean_reversion'] },
+      params: { type: 'object', additionalProperties: { type: 'number' } },
+      expression: { type: 'string', description: '因子 DSL 表达式（factor 模式）' },
+      rationale: { type: 'string', description: '假设提出理由' },
+    },
+    required: ['id', 'label', 'kind'],
+  },
+
+  /** 参数网格声明（program.md ## Parameter Grid） */
+  AutoResearchParameterGrid: {
+    type: 'object',
+    properties: {
+      strategyType: { type: 'string', enum: ['ma_cross', 'momentum', 'mean_reversion'] },
+      params: {
+        type: 'object',
+        additionalProperties: { type: 'array', items: { type: 'number' } },
+      },
+    },
+    required: ['strategyType', 'params'],
+  },
+
+  /** 解析后的声明式研究计划（program.md 规范结构） */
+  AutoResearchProgram: {
+    type: 'object',
+    properties: {
+      name: { type: 'string' },
+      description: { type: 'string' },
+      objective: { type: 'string', enum: ['sharpe', 'ic_ir', 'calmar', 'composite'] },
+      mode: { type: 'string', enum: ['strategy', 'factor'] },
+      budget: { $ref: '#/components/schemas/AutoResearchBudget' },
+      gates: { $ref: '#/components/schemas/AutoResearchGates' },
+      hypotheses: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/AutoResearchHypothesis' },
+      },
+      parameterGrid: { $ref: '#/components/schemas/AutoResearchParameterGrid' },
+    },
+    required: ['name', 'objective', 'mode', 'budget', 'gates', 'hypotheses'],
+  },
+
+  /** program.md 解析与校验响应 */
+  AutoResearchParseResult: {
+    type: 'object',
+    properties: {
+      valid: { type: 'boolean' },
+      program: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchProgram' }, { type: 'null' }],
+      },
+      errors: { type: 'array', items: { type: 'string' } },
+      warnings: { type: 'array', items: { type: 'string' } },
+      expandedHypotheses: { type: 'integer', description: '展开并去重后的候选总数' },
+    },
+    required: ['valid', 'program', 'errors', 'warnings', 'expandedHypotheses'],
+  },
+
+  /** 单轮迭代统计指标 */
+  AutoResearchIterationMetrics: {
+    type: 'object',
+    properties: {
+      objectiveScore: { type: 'number' },
+      sharpeRatio: { type: 'number' },
+      calmarRatio: { type: 'number' },
+      icIr: { type: ['number', 'null'] },
+      icMean: { type: ['number', 'null'] },
+      walkForwardRatio: { type: 'number' },
+      walkForwardFolds: { type: 'integer' },
+      maxDrawdown: { type: 'number' },
+      annualizedReturn: { type: 'number' },
+      totalReturn: { type: 'number' },
+      psr: { type: 'number' },
+      dsr: { type: 'number' },
+      cscvPbo: { type: ['number', 'null'] },
+      samples: { type: 'integer' },
+      tradeCount: { type: 'integer' },
+    },
+    required: [
+      'objectiveScore',
+      'sharpeRatio',
+      'calmarRatio',
+      'icIr',
+      'icMean',
+      'walkForwardRatio',
+      'walkForwardFolds',
+      'maxDrawdown',
+      'annualizedReturn',
+      'totalReturn',
+      'psr',
+      'dsr',
+      'cscvPbo',
+      'samples',
+      'tradeCount',
+    ],
+  },
+
+  /** 单轮迭代留痕与 keep/discard 决策 */
+  AutoResearchIterationRecord: {
+    type: 'object',
+    properties: {
+      iteration: { type: 'integer' },
+      hypothesis: { $ref: '#/components/schemas/AutoResearchHypothesis' },
+      metrics: { $ref: '#/components/schemas/AutoResearchIterationMetrics' },
+      decision: { type: 'string', enum: ['keep', 'discard'] },
+      promoted: { type: 'boolean' },
+      failedGates: { type: 'array', items: { type: 'string' } },
+      reason: { type: 'string' },
+      durationMs: { type: 'number' },
+    },
+    required: [
+      'iteration',
+      'hypothesis',
+      'metrics',
+      'decision',
+      'promoted',
+      'failedGates',
+      'reason',
+      'durationMs',
+    ],
+  },
+
+  /** 候选池 CSCV 汇总 */
+  AutoResearchCscvSummary: {
+    type: 'object',
+    properties: {
+      pbo: { type: 'number' },
+      nCombinations: { type: 'integer' },
+      numBlocks: { type: 'integer' },
+      numStrategies: { type: 'integer' },
+      passed: { type: 'boolean' },
+      maxPbo: { type: 'number' },
+    },
+    required: ['pbo', 'nCombinations', 'numBlocks', 'numStrategies', 'passed', 'maxPbo'],
+  },
+
+  /** 自主研究单次运行结果（POST /api/quant/autoresearch/run） */
+  AutoResearchRunResult: {
+    type: 'object',
+    properties: {
+      runId: { type: 'string' },
+      createdAt: { type: 'string' },
+      program: { $ref: '#/components/schemas/AutoResearchProgram' },
+      mode: { type: 'string', enum: ['strategy', 'factor'] },
+      stockCode: { type: 'string' },
+      dryRun: { type: 'boolean' },
+      ledgerSaved: { type: 'boolean' },
+      incumbent: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchIterationRecord' }, { type: 'null' }],
+      },
+      iterations: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/AutoResearchIterationRecord' },
+      },
+      summary: {
+        type: 'object',
+        properties: {
+          totalCandidates: { type: 'integer' },
+          evaluated: { type: 'integer' },
+          kept: { type: 'integer' },
+          discarded: { type: 'integer' },
+          durationMs: { type: 'number' },
+          stopReason: {
+            type: 'string',
+            enum: ['completed', 'budget_iterations', 'budget_duration', 'no_hypotheses'],
+          },
+        },
+        required: ['totalCandidates', 'evaluated', 'kept', 'discarded', 'durationMs', 'stopReason'],
+      },
+      cscv: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchCscvSummary' }, { type: 'null' }],
+      },
+      markdownReport: { type: 'string', description: '本次运行的可复现 Markdown 实验报告' },
+    },
+    required: [
+      'runId',
+      'createdAt',
+      'program',
+      'mode',
+      'stockCode',
+      'dryRun',
+      'ledgerSaved',
+      'incumbent',
+      'iterations',
+      'summary',
+      'cscv',
+      'markdownReport',
+    ],
+  },
+
+  /** 自主研究台账单条落盘记录 */
+  AutoResearchRunRecord: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      createdAt: { type: 'string' },
+      programName: { type: 'string' },
+      objective: { type: 'string', enum: ['sharpe', 'ic_ir', 'calmar', 'composite'] },
+      mode: { type: 'string', enum: ['strategy', 'factor'] },
+      stockCode: { type: 'string' },
+      budget: { $ref: '#/components/schemas/AutoResearchBudget' },
+      gates: { $ref: '#/components/schemas/AutoResearchGates' },
+      incumbent: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchIterationRecord' }, { type: 'null' }],
+      },
+      iterations: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/AutoResearchIterationRecord' },
+      },
+      summary: {
+        type: 'object',
+        properties: {
+          totalCandidates: { type: 'integer' },
+          evaluated: { type: 'integer' },
+          kept: { type: 'integer' },
+          discarded: { type: 'integer' },
+          durationMs: { type: 'number' },
+          stopReason: {
+            type: 'string',
+            enum: ['completed', 'budget_iterations', 'budget_duration', 'no_hypotheses'],
+          },
+        },
+        required: ['totalCandidates', 'evaluated', 'kept', 'discarded', 'durationMs', 'stopReason'],
+      },
+      cscv: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchCscvSummary' }, { type: 'null' }],
+      },
+    },
+    required: [
+      'id',
+      'createdAt',
+      'programName',
+      'objective',
+      'mode',
+      'budget',
+      'gates',
+      'incumbent',
+      'iterations',
+      'summary',
+      'cscv',
+    ],
+  },
+
+  /** 自主研究台账汇总指标 */
+  AutoResearchLedgerSummary: {
+    type: 'object',
+    properties: {
+      totalRuns: { type: 'integer' },
+      totalIterations: { type: 'integer' },
+      totalKept: { type: 'integer' },
+      totalDiscarded: { type: 'integer' },
+      keepRate: { type: 'number' },
+      lastRunAt: { type: ['string', 'null'] },
+      lastProgramName: { type: ['string', 'null'] },
+      bestIncumbentScore: { type: ['number', 'null'] },
+    },
+    required: [
+      'totalRuns',
+      'totalIterations',
+      'totalKept',
+      'totalDiscarded',
+      'keepRate',
+      'lastRunAt',
+      'lastProgramName',
+      'bestIncumbentScore',
+    ],
+  },
+
+  /** 外部金融渠道原始记录（与 web-crawler Agent-Reach 渠道适配器同构） */
+  ExternalChannelRecord: {
+    type: 'object',
+    properties: {
+      channel: {
+        type: 'string',
+        description: '渠道标识：xueqiu / announcement / research 或自定义',
+      },
+      symbol: { type: 'string', description: '标的代码（支持 600519 / SH600519 / AAPL 等）' },
+      title: { type: 'string' },
+      summary: { type: 'string' },
+      publishedAt: { type: 'string', description: 'ISO 日期或 datetime 字符串' },
+      url: { type: 'string', description: '原始链接（仅接受 http/https）' },
+      author: { type: 'string' },
+      engagement: {
+        type: 'object',
+        properties: {
+          likes: { type: 'number' },
+          replies: { type: 'number' },
+          views: { type: 'number' },
+        },
+      },
+      rawSentiment: { type: 'number', description: '可选上游预标注极性 ∈ [-1, 1]' },
+    },
+    required: ['channel', 'symbol', 'title', 'publishedAt'],
+  },
+
+  /** 渠道接入后的单条标准化情绪记录 */
+  IngestedChannelItem: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      channel: { type: 'string' },
+      symbol: { type: 'string' },
+      title: { type: 'string' },
+      summary: { type: 'string' },
+      publishedAt: { type: 'string' },
+      url: { type: 'string' },
+      author: { type: 'string' },
+      engagement: {
+        type: 'object',
+        properties: {
+          likes: { type: 'integer' },
+          replies: { type: 'integer' },
+          views: { type: 'integer' },
+        },
+        required: ['likes', 'replies', 'views'],
+      },
+      polarity: { type: 'number' },
+      sentimentSource: { type: 'string', enum: ['raw', 'lexicon'] },
+      channelWeight: { type: 'number' },
+      engagementBoost: { type: 'number' },
+      recencyWeight: { type: 'number' },
+      effectiveWeight: { type: 'number' },
+      ageDays: { type: 'number' },
+    },
+    required: [
+      'id',
+      'channel',
+      'symbol',
+      'title',
+      'publishedAt',
+      'engagement',
+      'polarity',
+      'sentimentSource',
+      'channelWeight',
+      'engagementBoost',
+      'recencyWeight',
+      'effectiveWeight',
+      'ageDays',
+    ],
+  },
+
+  /** 分渠道情绪贡献明细 */
+  ChannelBreakdownItem: {
+    type: 'object',
+    properties: {
+      channel: { type: 'string' },
+      count: { type: 'integer' },
+      weightShare: { type: 'number' },
+      avgPolarity: { type: 'number' },
+      weightedPolarity: { type: 'number' },
+      avgFreshness: { type: 'number' },
+      totalEngagement: {
+        type: 'object',
+        properties: {
+          likes: { type: 'integer' },
+          replies: { type: 'integer' },
+          views: { type: 'integer' },
+        },
+        required: ['likes', 'replies', 'views'],
+      },
+    },
+    required: [
+      'channel',
+      'count',
+      'weightShare',
+      'avgPolarity',
+      'weightedPolarity',
+      'avgFreshness',
+      'totalEngagement',
+    ],
+  },
+
+  /** 外部金融渠道统一情绪聚合结果（POST /api/quant/news/ingest-channel） */
+  ChannelSentimentSummary: {
+    type: 'object',
+    properties: {
+      symbol: { type: ['string', 'null'] },
+      symbols: { type: 'array', items: { type: 'string' } },
+      received: { type: 'integer' },
+      accepted: { type: 'integer' },
+      deduplicated: { type: 'integer' },
+      rejected: { type: 'integer' },
+      rejectedItems: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            index: { type: 'integer' },
+            reason: { type: 'string' },
+          },
+          required: ['index', 'reason'],
+        },
+      },
+      polarity: { type: 'number' },
+      sentimentZ: { type: 'number' },
+      bullishRatio: { type: 'number' },
+      freshness: { type: 'number' },
+      weightedImpact: { type: 'number' },
+      hasNews: { type: 'boolean' },
+      channels: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/ChannelBreakdownItem' },
+      },
+      items: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/IngestedChannelItem' },
+      },
+      newsSignal: { $ref: '#/components/schemas/NewsSignal' },
+      newsOverlay: {
+        oneOf: [
+          {
+            type: 'object',
+            properties: {
+              polarity: { type: 'number' },
+              since: { type: 'string' },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    publishedAt: { type: 'string' },
+                    polarity: { type: 'number' },
+                  },
+                  required: ['publishedAt', 'polarity'],
+                },
+              },
+            },
+            required: ['polarity'],
+          },
+          { type: 'null' },
+        ],
+      },
+    },
+    required: [
+      'symbol',
+      'symbols',
+      'received',
+      'accepted',
+      'deduplicated',
+      'rejected',
+      'rejectedItems',
+      'polarity',
+      'sentimentZ',
+      'bullishRatio',
+      'freshness',
+      'weightedImpact',
+      'hasNews',
+      'channels',
+      'items',
+      'newsSignal',
+      'newsOverlay',
+    ],
+  },
 };

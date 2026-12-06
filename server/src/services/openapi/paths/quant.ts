@@ -702,4 +702,196 @@ export const quantPaths = {
       },
     },
   },
+  '/api/quant/autoresearch/template': {
+    get: {
+      tags: ['quant'],
+      summary: '获取内置声明式 program.md 研究计划模板',
+      description: '返回开箱即用的 `program.md` Markdown 模板及其解析结果。',
+      responses: {
+        200: jsonOk(
+          { description: '{ template, parsed }' },
+          {
+            type: 'object',
+            properties: {
+              template: { type: 'string', description: '内置 program.md 原文' },
+              parsed: { $ref: '#/components/schemas/AutoResearchProgram' },
+            },
+            required: ['template', 'parsed'],
+          },
+        ),
+        429: errorResponse('触发限流'),
+      },
+    },
+  },
+  '/api/quant/autoresearch/parse': {
+    post: {
+      tags: ['quant'],
+      summary: '解析并校验声明式 program.md 研究计划',
+      description:
+        '支持 YAML frontmatter、Markdown 分节标题（Budget / Gates / Hypotheses / Parameter Grid），' +
+        '并预校验所有因子 DSL 表达式与参数网格展开。',
+      requestBody: jsonBody({
+        type: 'object',
+        properties: {
+          markdown: { type: 'string', description: '声明式 program.md 原文（≤64KB）' },
+        },
+        required: ['markdown'],
+      }),
+      responses: {
+        200: jsonOk(
+          { description: '解析结果（valid / program / errors / warnings / expandedHypotheses）' },
+          { $ref: '#/components/schemas/AutoResearchParseResult' },
+        ),
+        400: errorResponse('markdown 缺失或为空'),
+        413: errorResponse('markdown 超过 64KB 上限'),
+        429: errorResponse('触发限流'),
+      },
+    },
+  },
+  '/api/quant/autoresearch/run': {
+    post: {
+      tags: ['quant'],
+      summary: '执行声明式自主研究循环（AutoResearch Loop）',
+      description:
+        '解析 `program.md` 后按预算有界迭代评估每个候选假设，严格执行 Walk-Forward / ' +
+        '最大回撤 / DSR / PSR / CSCV 过拟合门禁，显式做出 keep/discard 决策并将迭代留痕写入 ' +
+        'JSON + Markdown 双格式台账（dryRun=true 时不落盘）。',
+      requestBody: jsonBody({
+        type: 'object',
+        properties: {
+          markdown: { type: 'string', description: '可选 program.md 原文，缺省采用内置默认模板' },
+          stockCode: stockCodeSchema,
+          startDate: { type: 'string', format: 'date', description: '拉取真实 K 线时的起始日期' },
+          endDate: { type: 'string', format: 'date', description: '拉取真实 K 线时的结束日期' },
+          ohlcv: {
+            type: 'array',
+            description: '可选内联 OHLCV K 线序列（策略模式离线确定性运行）',
+            items: {
+              type: 'object',
+              properties: {
+                date: { type: 'string' },
+                open: { type: 'number' },
+                high: { type: 'number' },
+                low: { type: 'number' },
+                close: { type: 'number' },
+                volume: { type: 'number' },
+              },
+              required: ['date', 'open', 'high', 'low', 'close', 'volume'],
+            },
+          },
+          observations: {
+            type: 'array',
+            description: '可选因子截面观测面板（因子模式离线运行）',
+            items: { type: 'object', additionalProperties: true },
+          },
+          panel: {
+            type: 'array',
+            description: '可选多标的 OHLCV 面板（因子 DSL 表达式自动求值）',
+            items: {
+              type: 'object',
+              properties: {
+                symbol: { type: 'string' },
+                bars: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              },
+              required: ['symbol', 'bars'],
+            },
+          },
+          dryRun: { type: 'boolean', description: 'true=演练模式，不写入台账' },
+        },
+      }),
+      responses: {
+        200: jsonOk(
+          { description: '本次自主研究运行结果、现任最优、逐轮决策与 Markdown 报告' },
+          { $ref: '#/components/schemas/AutoResearchRunResult' },
+        ),
+        400: errorResponse('program.md 非法或缺少有效数据输入'),
+        413: errorResponse('输入规模超过上限'),
+        422: errorResponse('无法获取真实 K 线数据或命中模拟数据闸门'),
+        429: errorResponse('触发限流'),
+        500: errorResponse('自主研究循环执行失败'),
+        503: errorResponse('合规熔断触发'),
+      },
+    },
+  },
+  '/api/quant/autoresearch/ledger': {
+    get: {
+      tags: ['quant'],
+      summary: '查询自主研究历史台账（JSON + Markdown）',
+      parameters: [
+        {
+          name: 'limit',
+          in: 'query',
+          schema: { type: 'integer', minimum: 1, maximum: 200, default: 20 },
+          description: '返回最近运行记录条数（默认 20，上限 200）',
+        },
+      ],
+      responses: {
+        200: jsonOk(
+          { description: '{ limit, items, summary, markdown }' },
+          {
+            type: 'object',
+            properties: {
+              limit: { type: 'integer' },
+              items: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/AutoResearchRunRecord' },
+              },
+              summary: { $ref: '#/components/schemas/AutoResearchLedgerSummary' },
+              markdown: { type: 'string', description: '可复现 Markdown 台账全文' },
+            },
+            required: ['limit', 'items', 'summary', 'markdown'],
+          },
+        ),
+        429: errorResponse('触发限流'),
+        500: errorResponse('读取自主研究台账失败'),
+      },
+    },
+  },
+  '/api/quant/news/ingest-channel': {
+    post: {
+      tags: ['quant'],
+      summary: '结构化外部金融渠道接入与情绪聚合（雪球 / 公告 / 研报等）',
+      description:
+        '跨仓库桥接 web-crawler Agent-Reach 渠道记录：校验、去重、渠道权威度与互动度感知的' +
+        '时效衰减打分，并经 aggregateNewsSentiment 聚合为可直接喂入因子/回测/催化管线的 ' +
+        'ChannelSentimentSummary。',
+      requestBody: jsonBody({
+        type: 'object',
+        properties: {
+          records: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 500,
+            items: { $ref: '#/components/schemas/ExternalChannelRecord' },
+            description: '外部渠道结构化记录数组（1-500 条）',
+          },
+          symbol: { type: 'string', description: '可选标的过滤（仅聚合归属该标的的记录）' },
+          now: {
+            oneOf: [{ type: 'string', format: 'date-time' }, { type: 'number' }],
+            description: '可选参考时间（ISO 日期或 epoch 毫秒，供离线/复现评估）',
+          },
+          channelWeights: {
+            type: 'object',
+            additionalProperties: { type: 'number' },
+            description: '可选渠道权威权重覆盖（值为有限正数）',
+          },
+        },
+        required: ['records'],
+      }),
+      responses: {
+        200: jsonOk(
+          {
+            description:
+              'ChannelSentimentSummary（含渠道拆分、去重统计、NewsSignal 与 newsOverlay）',
+          },
+          { $ref: '#/components/schemas/ChannelSentimentSummary' },
+        ),
+        400: errorResponse('records 缺失/为空，或 now / channelWeights / symbol 参数非法'),
+        413: errorResponse('records 超过上限（500）'),
+        429: errorResponse('触发限流'),
+        500: errorResponse('外部金融渠道接入失败'),
+        503: errorResponse('合规熔断触发'),
+      },
+    },
+  },
 };

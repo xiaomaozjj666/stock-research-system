@@ -133,6 +133,8 @@ async function check(
     '/api/audit',
     '/api/autonomous/status',
     '/api/quant/factor/experiments',
+    '/api/quant/autoresearch/template',
+    '/api/quant/autoresearch/ledger',
     '/api/quant/digests',
     '/api/improvement/status',
     '/api/improvement/history',
@@ -193,6 +195,32 @@ async function check(
           value: i,
           returns: { 21: (i % 7) / 100 - 0.02 },
         })),
+      },
+    ],
+    // 自主研究计划解析（纯 CPU，无副作用）
+    [
+      'post',
+      '/api/quant/autoresearch/parse',
+      {
+        markdown:
+          '# Smoke Program\nobjective: sharpe\n## Budget\n- maxIterations: 3\n## Hypotheses\n- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20',
+      },
+    ],
+    // 外部金融渠道情绪接入（纯 CPU，无网络无落盘）
+    [
+      'post',
+      '/api/quant/news/ingest-channel',
+      {
+        records: [
+          {
+            channel: 'xueqiu',
+            symbol: 'SH600519',
+            title: '业绩超预期增长，机构买入增持',
+            publishedAt: '2026-01-05T08:00:00Z',
+            engagement: { likes: 50, replies: 12, views: 1200 },
+          },
+        ],
+        now: '2026-01-05T12:00:00Z',
       },
     ],
   ];

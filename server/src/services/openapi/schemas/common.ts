@@ -395,11 +395,24 @@ export const commonSchemas = {
             publishedAt: { type: 'string', format: 'date-time' },
             source: { type: 'string' },
             polarity: { type: 'number' },
+            weight: { type: 'number', description: '可选相对权重（>0，默认 1）' },
           },
           required: ['id', 'title', 'publishedAt'],
         },
       },
       hasNews: { type: 'boolean' },
+      timeline: {
+        type: 'array',
+        description: '严格时序情绪点列表（供回测 newsOverlay.items 复用）',
+        items: {
+          type: 'object',
+          properties: {
+            publishedAt: { type: 'string' },
+            polarity: { type: 'number' },
+          },
+          required: ['publishedAt', 'polarity'],
+        },
+      },
     },
     required: [
       'polarity',

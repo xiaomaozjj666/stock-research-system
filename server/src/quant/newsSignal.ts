@@ -133,6 +133,8 @@ export interface NewsItem {
   source?: string;
   /** 可选预标注极性 ∈ [−1, 1]；缺省由词典法推算 */
   polarity?: number;
+  /** 可选相对权重（>0，默认 1；用于多渠道权威度与互动度加权聚合） */
+  weight?: number;
 }
 
 export interface NewsSignal {
@@ -252,11 +254,18 @@ export function aggregateNewsSentiment(items: NewsItem[], opts: AggregateOptions
 
   let sumW = 0;
   let sumWP = 0;
+  let sumDecay = 0;
   let bullish = 0;
   for (const s of scored) {
-    const w = Math.exp(-lambda * s.age);
+    const decay = Math.exp(-lambda * s.age);
+    const itemWeight =
+      typeof s.item.weight === 'number' && Number.isFinite(s.item.weight) && s.item.weight > 0
+        ? s.item.weight
+        : 1;
+    const w = decay * itemWeight;
     sumW += w;
     sumWP += w * s.p;
+    sumDecay += decay;
     if (s.p > 0.1) bullish += 1;
   }
 
@@ -264,7 +273,7 @@ export function aggregateNewsSentiment(items: NewsItem[], opts: AggregateOptions
   const d = 0.5 + 0.5 * polarity; // ∈ (0,1)
   const sentimentZ = logit(d);
   const bullishRatio = bullish / scored.length;
-  const freshness = sumW / scored.length; // ∈ (0,1]
+  const freshness = sumDecay / scored.length; // ∈ (0,1]
   const weightedImpact = Math.min(1, Math.abs(polarity) * freshness);
 
   // 按时效升序排序（最新在前）

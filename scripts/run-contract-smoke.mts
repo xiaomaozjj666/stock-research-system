@@ -47,6 +47,8 @@ process.env.DATA_CACHE_DIR = join(smokeDataDir, 'cache');
 // 因子实验台账 / 研究简报也落盘：改进闭环 dryRun 不写，但 scheduler 类可能触发，
 // 同样指走临时目录，确保冒烟对真实数据零影响。
 process.env.FACTOR_LEDGER_FILE = join(smokeDataDir, 'factorExperiments.json');
+process.env.AUTO_RESEARCH_LEDGER_FILE = join(smokeDataDir, 'autoResearchLedger.json');
+process.env.AUTO_RESEARCH_LEDGER_MD_FILE = join(smokeDataDir, 'autoResearchLedger.md');
 process.env.RESEARCH_DIGEST_FILE = join(smokeDataDir, 'researchDigests.json');
 // 关闭财务/季度缓存：避免冒烟把抓到的行情写进真实缓存目录。
 process.env.QUANT_FINANCIAL_CACHE_TTL_HOURS = '0';

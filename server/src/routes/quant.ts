@@ -28,6 +28,7 @@ import quantCoreRouter from './quantCore.js';
 import quantCrossSectionRouter from './quantCrossSection.js';
 import llmAdminRouter from './llmAdmin.js';
 import quantOpsRouter from './quantOps.js';
+import quantAutoResearchRouter from './quantAutoResearch.js';
 
 const router = Router();
 
@@ -35,5 +36,6 @@ router.use(quantCoreRouter);
 router.use(quantCrossSectionRouter);
 router.use(llmAdminRouter);
 router.use(quantOpsRouter);
+router.use(quantAutoResearchRouter);
 
 export default router;
