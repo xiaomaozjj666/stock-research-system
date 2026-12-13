@@ -15,6 +15,7 @@
  * advisory 时才算「已豁免」；链上只要出现一个未登记的 advisory id 就失败。
  */
 import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /**
  * 当前豁免项。每一项必须给理由，且理由要能回答「为什么可以放行」。
@@ -28,28 +29,111 @@ const ALLOWED_IDS = new Set(Object.keys(ALLOW_LIST).map(Number));
 /** 参与 CI 拦截的严重度（与原 npm audit --audit-level=high 对齐）。 */
 const BLOCKING_SEVERITIES = new Set(['high', 'critical']);
 
-function runAudit() {
-  try {
-    const out = execFileSync('npm', ['audit', '--json', '--audit-level=high'], {
-      encoding: 'utf-8',
-      // shell:true：Windows 上 npm 是 npm.cmd，不用 shell spawnSync 找不到；
-      // Linux CI 上同样兼容。参数都是固定字面量，无注入面。
-      shell: true,
-      // npm audit 有 high/critical 时退出码非 0，但我们要自己判定，所以吞掉
-      stdio: ['ignore', 'pipe', 'pipe'],
+const AUDIT_ARGS = ['audit', '--json', '--audit-level=high'];
+const MAX_TRANSIENT_RETRIES = 2;
+const TRANSIENT_ERROR_CODE_RE =
+  /^(E5\d\d|E429|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|FETCH_ERROR)$/i;
+
+function isValidAuditReport(report) {
+  return Boolean(
+    report &&
+    typeof report === 'object' &&
+    !Array.isArray(report) &&
+    report.vulnerabilities &&
+    typeof report.vulnerabilities === 'object' &&
+    !Array.isArray(report.vulnerabilities) &&
+    report.metadata &&
+    typeof report.metadata === 'object',
+  );
+}
+
+function isTransientAuditError(report) {
+  const code = typeof report?.error?.code === 'string' ? report.error.code.trim() : '';
+  return TRANSIENT_ERROR_CODE_RE.test(code);
+}
+
+function formatDiagnostic(report, stderr) {
+  const parts = [];
+  if (report && typeof report === 'object' && !Array.isArray(report)) {
+    if (report.error && typeof report.error === 'object') {
+      const { code, summary, detail } = report.error;
+      const errBits = [
+        code && `code=${code}`,
+        summary && `summary=${summary}`,
+        detail && `detail=${detail}`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      if (errBits) parts.push(`error={${errBits.slice(0, 400)}}`);
+    } else {
+      parts.push(`keys=[${Object.keys(report).slice(0, 12).join(', ')}]`);
+    }
+  } else {
+    parts.push(`type=${Array.isArray(report) ? 'array' : typeof report}`);
+  }
+  const cleanStderr = typeof stderr === 'string' ? stderr.trim() : '';
+  if (cleanStderr) {
+    parts.push(`stderr=${cleanStderr.slice(0, 400).replace(/\s+/g, ' ')}`);
+  }
+  return parts.join('; ');
+}
+
+function invokeNpmAudit() {
+  const execOpts = {
+    encoding: 'utf-8',
+    // npm audit 有 high/critical 时退出码非 0，但我们要自己判定，所以捕获输出
+    stdio: ['ignore', 'pipe', 'pipe'],
+  };
+  const npmExecPath = process.env.npm_execpath;
+  const run = () => {
+    if (npmExecPath && /\.(?:c|m)?js$/i.test(npmExecPath)) {
+      return execFileSync(process.execPath, [npmExecPath, ...AUDIT_ARGS], execOpts);
+    }
+    return execFileSync('npm', AUDIT_ARGS, {
+      ...execOpts,
+      // 仅 Windows 直接找 npm.cmd 时才需要 shell，Linux 上直调避免 DEP0190 与多余 shell 层
+      shell: process.platform === 'win32',
     });
-    return JSON.parse(out);
+  };
+  try {
+    const out = run();
+    return { report: JSON.parse(out), stderr: '' };
   } catch (err) {
+    const stderr = typeof err.stderr === 'string' ? err.stderr : '';
     // 非 0 退出时 stdout 仍可能有 JSON（npm 把报告写 stdout）
     if (err.stdout) {
       try {
-        return JSON.parse(err.stdout);
+        return { report: JSON.parse(err.stdout), stderr };
       } catch {
         /* fallthrough */
       }
     }
-    throw new Error(`npm audit 执行失败：${err.message}`, { cause: err });
+    throw new Error(
+      `npm audit 执行失败：${err.message}${stderr ? ` (${stderr.trim().slice(0, 300)})` : ''}`,
+      {
+        cause: err,
+      },
+    );
   }
+}
+
+async function runAudit() {
+  let lastResult = null;
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+    lastResult = invokeNpmAudit();
+    if (isValidAuditReport(lastResult.report)) {
+      return lastResult;
+    }
+    if (!isTransientAuditError(lastResult.report) || attempt === MAX_TRANSIENT_RETRIES) {
+      return lastResult;
+    }
+    const waitMs = 1500 * (attempt + 1);
+    console.warn(
+      `[check-audit] npm audit 遇到瞬时上游错误（${lastResult.report?.error?.code ?? 'unknown'}），${waitMs}ms 后重试 (${attempt + 1}/${MAX_TRANSIENT_RETRIES})…`,
+    );
+    await delay(waitMs);
+  }
+  return lastResult;
 }
 
 /**
@@ -82,22 +166,14 @@ function isFullyAllowListed(name, vulns, visiting) {
   return true;
 }
 
-function main() {
-  const report = runAudit();
+async function main() {
+  const { report, stderr } = await runAudit();
   // fail-closed：报告结构异常（registry 错误响应被解析成 JSON、旧版 npm 输出缺字段等）
   // 不得被解释为「零漏洞」。正常 npm audit 输出一定含 vulnerabilities 与 metadata 对象。
-  if (
-    !report ||
-    typeof report !== 'object' ||
-    Array.isArray(report) ||
-    !report.vulnerabilities ||
-    typeof report.vulnerabilities !== 'object' ||
-    Array.isArray(report.vulnerabilities) ||
-    !report.metadata ||
-    typeof report.metadata !== 'object'
-  ) {
+  if (!isValidAuditReport(report)) {
+    const diag = formatDiagnostic(report, stderr);
     console.error(
-      '[check-audit] npm audit 返回结构异常（缺 vulnerabilities/metadata），按门禁失败处理而非静默放行',
+      `[check-audit] npm audit 返回结构异常（缺 vulnerabilities/metadata），按门禁失败处理而非静默放行${diag ? `：${diag}` : ''}`,
     );
     process.exit(1);
   }
@@ -145,4 +221,4 @@ function main() {
   process.exit(0);
 }
 
-main();
+await main();
