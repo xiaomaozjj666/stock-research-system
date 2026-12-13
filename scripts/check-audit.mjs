@@ -79,8 +79,16 @@ function formatDiagnostic(report, stderr) {
 }
 
 function invokeNpmAudit() {
+  // npm 11.x 在 `npm run` 中会把根 .npmrc 的 `allow-scripts=...` 导出为环境变量
+  // `npm_config_allow_scripts`；嵌套调用 `npm audit` 时 npm 会把该环境变量视为 CLI/env
+  // 注入并报 EALLOWSCRIPTS（"--allow-scripts is not allowed in project-scoped installs"）。
+  // 剔除该透传环境变量后，子进程仍会直接读取根 .npmrc，不受影响。
+  const childEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^npm_config_allow[-_]scripts$/i.test(key)),
+  );
   const execOpts = {
     encoding: 'utf-8',
+    env: childEnv,
     // npm audit 有 high/critical 时退出码非 0，但我们要自己判定，所以捕获输出
     stdio: ['ignore', 'pipe', 'pipe'],
   };
