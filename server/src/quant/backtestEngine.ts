@@ -23,50 +23,185 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
-/**
- * 计算 bar 日期的新闻姿态 posture ∈ [0,1]（建仓资金缩放系数）。
- * 严格时序语义（items 存在时优先）：
- *   只使用发布日 ≤ barDate 的新闻，按 exp 半衰期（NEWS_HALF_LIFE_DAYS）衰减加权聚合极性，
- *   posture = 0.5 + 0.5·polarity；本 bar 尚无任何已知新闻时返回 1（与基线一致）——
- *   全程无未来信息，消除"聚合常数叠加"的前视偏差。
- * 旧口径回退（无 items）：聚合极性常数，自 since 起生效，此前返回 1。
- * @returns posture ∈ [0,1]；无叠加层时恒为 1
- */
-export function newsOverlayPostureAt(
-  overlay:
-    | { polarity: number; since?: string; items?: { publishedAt: string; polarity: number }[] }
-    | undefined,
-  barDate: string,
-): number {
-  if (!overlay) return 1;
+/** 新闻情绪叠加层的最小结构（与 StrategyConfig.newsOverlay 结构兼容） */
+type NewsOverlayLike = {
+  polarity: number;
+  since?: string;
+  items?: { publishedAt: string; polarity: number }[];
+};
 
-  // 严格时序：归一化 + 排序 + 逐条判定发布日
-  const timeline = (overlay.items ?? [])
+/** 归一化后的新闻时间线条目 */
+interface NewsTimelinePoint {
+  /** 原始发布时间（可能带时刻/时区），供「开盘前已知」判定使用 */
+  publishedAt: string;
+  /** 发布日（YYYY-MM-DD） */
+  date: string;
+  polarity: number;
+}
+
+/** 把 items 时间线归一化为按发布日升序的列表（非法日期/极性一律剔除） */
+function normalizeNewsTimeline(overlay: NewsOverlayLike | undefined): NewsTimelinePoint[] {
+  return (overlay?.items ?? [])
     .map((pt) => ({
+      publishedAt: String(pt.publishedAt ?? ''),
       date: String(pt.publishedAt ?? '').slice(0, 10),
       polarity: Number(pt.polarity),
     }))
     .filter((pt) => /^\d{4}-\d{2}-\d{2}$/.test(pt.date) && Number.isFinite(pt.polarity))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
 
-  if (timeline.length > 0) {
-    let wSum = 0;
-    let pSum = 0;
-    for (const pt of timeline) {
-      if (pt.date > barDate) break; // 已排序：其后条目均晚于本 bar（未来信息，跳过）
-      const age = Math.max(0, (Date.parse(barDate) - Date.parse(pt.date)) / 86400000);
-      const w = Math.pow(2, -age / NEWS_HALF_LIFE_DAYS);
-      wSum += w;
-      pSum += w * Math.max(-1, Math.min(1, pt.polarity));
-    }
-    if (!(wSum > 0)) return 1; // 尚无已知新闻：与基线一致（不缩仓）
-    const p = Math.max(-1, Math.min(1, pSum / wSum));
-    return clamp01(0.5 + 0.5 * p);
+/** 对已按发布日升序的时间线做时效衰减加权，得到 barDate 的姿态；无可用条目时返回 1 */
+function aggregateNewsPosture(points: NewsTimelinePoint[], barDate: string): number {
+  let wSum = 0;
+  let pSum = 0;
+  for (const pt of points) {
+    if (pt.date > barDate) break; // 已排序：其后条目均晚于本 bar（未来信息，跳过）
+    const age = Math.max(0, (Date.parse(barDate) - Date.parse(pt.date)) / 86400000);
+    const w = Math.pow(2, -age / NEWS_HALF_LIFE_DAYS);
+    wSum += w;
+    pSum += w * Math.max(-1, Math.min(1, pt.polarity));
   }
+  if (!(wSum > 0)) return 1; // 尚无已知新闻：与基线一致（不缩仓）
+  const p = Math.max(-1, Math.min(1, pSum / wSum));
+  return clamp01(0.5 + 0.5 * p);
+}
+
+/**
+ * 计算 bar 日期的新闻姿态 posture ∈ [0,1]（建仓资金缩放系数）——**展示口径**。
+ * 严格时序语义（items 存在时优先）：
+ *   只使用发布日 ≤ barDate 的新闻，按 exp 半衰期（NEWS_HALF_LIFE_DAYS）衰减加权聚合极性，
+ *   posture = 0.5 + 0.5·polarity；本 bar 尚无任何已知新闻时返回 1（与基线一致）——
+ *   消除"聚合常数叠加"的前视偏差。
+ * ⚠ 本函数按「发布日 ≤ barDate」取值，回答的是「截至该日收盘已知什么」，供结果展示使用；
+ *   **开盘撮合**必须用更严的 newsOverlayPostureAtOpen（同日盘中发布的新闻在开盘时并不可知）。
+ * 旧口径回退（无 items）：聚合极性常数，自 since 起生效，此前返回 1。
+ * @returns posture ∈ [0,1]；无叠加层时恒为 1
+ */
+export function newsOverlayPostureAt(
+  overlay: NewsOverlayLike | undefined,
+  barDate: string,
+): number {
+  if (!overlay) return 1;
+  const timeline = normalizeNewsTimeline(overlay);
+  if (timeline.length > 0) return aggregateNewsPosture(timeline, barDate);
 
   // 旧口径：聚合常数，自 since 起
   if (overlay.since && barDate < overlay.since) return 1;
   return clamp01(0.5 + 0.5 * Math.max(-1, Math.min(1, overlay.polarity)));
+}
+
+/** A 股开盘撮合时点（北京时间 09:30 集合竞价成交） */
+const A_SHARE_OPEN_TIME = 'T09:30:00+08:00';
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** 发布时间里日期之后的时间部分：`[T|空格]hh:mm[:ss[.fff]] [Z|±hh:mm|±hhmm|±hh]` */
+const TIME_OF_DAY_RE =
+  /^[T\s]*(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+
+/** 把 ±hh:mm / ±hhmm / ±hh 统一成 ISO 8601 的 ±hh:mm；无法识别返回 null */
+function normalizeUtcOffset(tz: string): string | null {
+  if (/^[+-]\d{2}:\d{2}$/.test(tz)) return tz;
+  if (/^[+-]\d{4}$/.test(tz)) return `${tz.slice(0, 3)}:${tz.slice(3)}`;
+  if (/^[+-]\d{2}$/.test(tz)) return `${tz}:00`;
+  return null;
+}
+
+/**
+ * 判定一条新闻在 barDate **开盘成交时点**是否已经公开。
+ *
+ * 引擎在 barDate 开盘价成交，所以「当日盘中才发布」的新闻在成交时并不可知——而它在时效
+ * 加权里恰好是权重最高的一条（age=0），一旦混入会实质性改变建仓姿态。规则（宁严勿漏）：
+ *   - 带时刻的条目：按绝对时刻与开盘时点（barDate 09:30 北京时间）比较。显式时区（Z /
+ *     ±hh:mm）照常换算；**无时区的时刻按北京时间解读**。不能走「日期早于成交日即可知」的
+ *     捷径——前 10 位是发布方当地日期，西偏时区下当地 06-01 晚间已是北京时间 06-02 盘中；
+ *   - 仅到日期的条目：无法区分盘前与盘中发布，只有往日发布才必然已知；同日按未知处理，
+ *     自次一交易日起生效。
+ *
+ * @param publishedAt 发布时间：YYYY-MM-DD，或带时刻的 ISO datetime / `YYYY-MM-DD HH:mm:ss`
+ * @param barDate 成交日 YYYY-MM-DD
+ */
+export function newsKnownAtOpen(publishedAt: string, barDate: string): boolean {
+  const raw = String(publishedAt ?? '').trim();
+  const date = raw.slice(0, 10);
+  if (!ISO_DATE_RE.test(date) || !ISO_DATE_RE.test(barDate)) return false;
+
+  const m = TIME_OF_DAY_RE.exec(raw.slice(10));
+  if (!m) return date < barDate; // 仅到日期：只有往日发布才必然已知
+  const tzRaw = m[4]?.toUpperCase();
+  let offset: string | null;
+  if (tzRaw === undefined)
+    offset = '+08:00'; // 无时区：按北京时间解读
+  else if (tzRaw === 'Z') offset = 'Z';
+  else offset = normalizeUtcOffset(tzRaw);
+  if (!offset) return false;
+  const hh = m[1].padStart(2, '0');
+  const publishedMs = Date.parse(`${date}T${hh}:${m[2]}:${m[3] ?? '00'}${offset}`);
+  const openMs = Date.parse(`${barDate}${A_SHARE_OPEN_TIME}`);
+  return Number.isFinite(publishedMs) && publishedMs < openMs;
+}
+
+/**
+ * 计算 barDate **开盘成交时点**的新闻姿态 posture ∈ [0,1]——**撮合口径**。
+ * 与 newsOverlayPostureAt 的唯一区别：同日发布的新闻只有在开盘前已公开才参与加权
+ * （判定见 newsKnownAtOpen），杜绝「当日盘中新闻以最高权重进入当日开盘建仓」的前视。
+ * 旧口径（无逐条时间线）无法逐条判定，行为与 newsOverlayPostureAt 一致——该口径本身是
+ * 「全周期常数姿态」，属结构性前视，由审计器单独标记。
+ * @returns posture ∈ [0,1]；无叠加层时恒为 1
+ */
+export function newsOverlayPostureAtOpen(
+  overlay: NewsOverlayLike | undefined,
+  barDate: string,
+): number {
+  if (!overlay) return 1;
+  const timeline = normalizeNewsTimeline(overlay);
+  if (timeline.length > 0) {
+    return aggregateNewsPosture(
+      timeline.filter((pt) => newsKnownAtOpen(pt.publishedAt, barDate)),
+      barDate,
+    );
+  }
+  if (overlay.since && barDate < overlay.since) return 1;
+  return clamp01(0.5 + 0.5 * Math.max(-1, Math.min(1, overlay.polarity)));
+}
+
+/**
+ * 叠加层是否带「可用的逐条时间线」（至少一条合法发布日与有限极性）。
+ * 审计器与引擎共用同一判定：全部条目非法时引擎会退回常数姿态（结构性前视），
+ * 审计必须同步告警，不能因为 items 数组非空就当成严格时序。
+ */
+export function hasUsableNewsTimeline(overlay: NewsOverlayLike | undefined): boolean {
+  return normalizeNewsTimeline(overlay).length > 0;
+}
+
+/**
+ * 引擎执行选项（不属于 StrategyConfig：不进持久化契约与 API 类型）。
+ *
+ * 「执行延迟稳健性」思路借鉴自 PrismQuant 的判定门 (d)（Apache-2.0；仅借思路，未复制代码）：
+ * 把成交再顺延一根 bar 重跑，依赖「恰好在某一天成交」才成立的策略会现出原形——
+ * 要么 edge 不可执行，要么只是对历史噪音的过拟合。
+ */
+export interface BacktestEngineOptions {
+  /**
+   * 信号延迟成交的额外 bar 数，整数 ∈ [0, MAX_EXECUTION_DELAY_BARS]，默认 0。
+   *   0 = 既有口径：信号 T 日收盘生成 → T+1 开盘成交；
+   *   1 = 再顺延一根：信号 T 日收盘生成 → T+2 开盘成交（其余类推）。
+   * 停牌顺延、涨跌停拒单、整手与 T+1 可卖约束不受影响——成交只会更晚，不会更早。
+   */
+  executionDelayBars?: number;
+}
+
+/** 额外延迟上限：超过 5 根 bar 已无诊断意义，且能拦住把天数误写成 bar 数（如 250）导致的静默空转 */
+export const MAX_EXECUTION_DELAY_BARS = 5;
+
+/** 校验并归一化 executionDelayBars；非法值直接抛错——静默夹紧会让「跑了延迟检验」变成假象 */
+export function resolveExecutionDelayBars(raw: number | undefined): number {
+  if (raw === undefined) return 0;
+  if (!Number.isInteger(raw) || raw < 0 || raw > MAX_EXECUTION_DELAY_BARS) {
+    throw new Error(
+      `executionDelayBars 必须为 [0, ${MAX_EXECUTION_DELAY_BARS}] 内的整数，实际为 ${raw}`,
+    );
+  }
+  return raw;
 }
 
 /** 把 items 时间线归一化为排序后的日期列表（取最早发布日等场景用） */
@@ -113,11 +248,15 @@ export function factorOverlayPostureAt(
  * - 未显式传入 costModel 时，按 strategy.commission / strategy.slippage 构造对称模型，行为与历史一致；
  * - strategy.costModel = 'a_share' 时使用 A 股真实费率（佣金万 2.5 双边 + 印花税万 5 卖出单边 + 最低佣金 5 元）；
  * - 也可直接传入自定义 CostModel（如不对称费率、最低费用、冲击成本场景）。
+ *
+ * 新闻姿态在撮合时按「开盘前已知」取值（newsOverlayPostureAtOpen）：同日盘中才发布的新闻
+ * 不参与当日开盘建仓，只自次一交易日起生效。
  */
 export function runBacktest(
   data: OHLCVData[],
   strategy: StrategyConfig,
   costModelOverride?: CostModel,
+  engineOptions?: BacktestEngineOptions,
 ): BacktestResult {
   // H3 第二层防御（入口预检）：close 非有限（NaN/Infinity）或 ≤0 的 bar 一律拒绝。
   // close=0 会把动量算成 Infinity 假信号、close=NaN 会污染权益曲线并让 totalReturn
@@ -165,9 +304,11 @@ export function runBacktest(
     : 1;
   const postureAt = (barDate: string) =>
     Math.min(
-      newsOverlayPostureAt(newsOverlay, barDate),
+      newsOverlayPostureAtOpen(newsOverlay, barDate),
       factorOverlayPostureAt(factorOverlay, barDate),
     );
+
+  const executionDelayBars = resolveExecutionDelayBars(engineOptions?.executionDelayBars);
 
   let cash = initialCapital;
   let position = 0; // 持仓股数
@@ -193,10 +334,16 @@ export function runBacktest(
   //   信号在 bar i 收盘后生成 → 于 bar i+1 **开盘价**成交——收盘价仅用于决策，成交价取自
   //   下一根 bar 的 open，杜绝「收盘决策 + 同收盘价即时成交」这一现实中不可实现的口径。
   //   数据末 bar 生成的信号无法成交（无下一根），与真实世界一致地丢弃。
+  // engineOptions.executionDelayBars > 0 时信号再顺延 N 根 bar：pendingDelay 记录到期前还需
+  // 等待的 bar 数，每个未成交 bar 末尾减 1，减到 0 才进入撮合（默认 0，行为与历史一致）。
   let pending: 'buy' | 'sell' | null = null;
+  let pendingDelay = 0;
 
   for (let i = 0; i < data.length; i++) {
     const bar = data[i];
+
+    // 额外执行延迟：未到期的信号本 bar 只倒数、不撮合（到期后与普通信号同口径处理）
+    const due = pending !== null && pendingDelay === 0;
 
     // 1. 先执行上一 bar 生成的信号（本 bar 开盘价成交）。
     //    停牌 bar（volume=0）无法撮合：信号顺延到下一根有成交的 bar（市场单语义），
@@ -214,12 +361,14 @@ export function runBacktest(
       prevClose !== undefined ? Math.round(prevClose * (1 - limitPct) * 100) / 100 : undefined;
     const tradable = bar.volume > 0;
     const buyRejected =
+      due &&
       tradable &&
       pending === 'buy' &&
       position === 0 &&
       limitUp !== undefined &&
       bar.open >= limitUp - 1e-9;
     const sellRejected =
+      due &&
       tradable &&
       pending === 'sell' &&
       position > 0 &&
@@ -241,8 +390,8 @@ export function runBacktest(
         limitDown,
       });
       pending = null;
-    } else if (tradable && pending === 'buy' && position === 0) {
-      // 本 bar 的新闻姿态：严格时序（已知新闻加权）或旧口径（since 起常数），无叠加时为 1
+    } else if (tradable && due && pending === 'buy' && position === 0) {
+      // 本 bar 的新闻姿态：严格时序（仅开盘前已知的新闻加权）或旧口径（since 起常数），无叠加时为 1
       const posture = postureAt(bar.date);
       if (posture > 0) {
         const price = bar.open * (1 + costModel.slippage);
@@ -279,7 +428,7 @@ export function runBacktest(
               reason:
                 getSignalReason(strategy, 'buy') +
                 (newsAware
-                  ? `（新闻姿态${(newsOverlayPostureAt(newsOverlay, bar.date) * 100).toFixed(0)}%）`
+                  ? `（新闻姿态${(newsOverlayPostureAtOpen(newsOverlay, bar.date) * 100).toFixed(0)}%）`
                   : '') +
                 (factorAware
                   ? `（因子姿态${(factorOverlayPostureAt(factorOverlay, bar.date) * 100).toFixed(0)}%）`
@@ -306,7 +455,7 @@ export function runBacktest(
         }
       }
       pending = null;
-    } else if (tradable && pending === 'sell' && position > 0) {
+    } else if (tradable && due && pending === 'sell' && position > 0) {
       const price = bar.open * (1 - costModel.slippage);
       const { proceeds, fee } = sellProceeds(costModel, position, price);
       const impact = marketImpactCost(costModel, position * price, bar.volume * 100, position);
@@ -321,14 +470,25 @@ export function runBacktest(
       });
       position = 0;
       pending = null;
+    } else if (pendingDelay > 0) {
+      // 本 bar 未撮合且信号仍在延迟等待中：倒数一根（停牌顺延的到期信号 pendingDelay 已为 0，不受影响）
+      pendingDelay -= 1;
     }
 
-    // 2. 用本 bar 数据生成新信号（下一 bar 开盘成交）
+    // 2. 用本 bar 数据生成新信号（下一 bar 开盘成交；executionDelayBars > 0 时再顺延 N 根）
+    //    同方向的信号已在等待时不重置到期时间：动量/均值回归在条件持续时会逐 bar 重复触发，
+    //    若每次都重置延迟，成交会被一再推迟到条件不再成立之后，违背「首个信号 T 日收盘生成」的定义。
     const signal = generateSignal(data, i, strategy, maAt);
     if (signal === 'buy' && position === 0) {
-      pending = 'buy';
+      if (pending !== 'buy') {
+        pending = 'buy';
+        pendingDelay = executionDelayBars;
+      }
     } else if (signal === 'sell' && position > 0) {
-      pending = 'sell';
+      if (pending !== 'sell') {
+        pending = 'sell';
+        pendingDelay = executionDelayBars;
+      }
     }
 
     // 3. 记录权益（M6：分析层全精度、展示层 2 位百分比，见 equityCurveRaw 声明处注释）

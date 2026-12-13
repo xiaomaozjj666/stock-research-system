@@ -10,7 +10,18 @@
  *   - 环境变量重定向（AUTO_RESEARCH_LEDGER_FILE / AUTO_RESEARCH_LEDGER_MD_FILE）
  *   - 支持函数级路径注入（opts.ledgerPath / opts.markdownPath），测试零污染
  *   - tmp + rename 原子写 + 进程内串行锁 + 容量上限淘汰（MAX_AUTO_RESEARCH_RUNS）
- *   - IO 失败静默降级返回 null，绝不阻断主流程
+ *   - 台账**读取**失败（文件损坏或结构不合法）不再静默当成空台账：readStore 返回 degraded
+ *     标记，写回拒绝覆盖源文件，累计试验计数由调用方 fail-closed；只有**写入**失败仍按
+ *     「返回 null、不阻断主流程」处理（主流程的结论不因台账写不进去而作废）。
+ *
+ * 可复核性（借鉴 PrismQuant 的预注册与试验计数纪律，Apache-2.0；仅借思路，未复制代码）：
+ *   - 每条运行记录携带 registration（研究计划指纹 / 数据指纹与区间 / 声明候选 / 累计试验数），
+ *     事后改假设、改门禁或换数据，都会与台账里留下的指纹对不上；
+ *   - 累计试验计数：countPriorAutoResearchTrials 汇总台账内同一标的、同一数据区间重叠的
+ *     历史试验数，作为 DSR 的搜索次数 N——在同一份数据上反复试，越试越难通过。
+ *     已知限制：台账按 MAX_AUTO_RESEARCH_RUNS 淘汰最旧记录后，被淘汰记录携带的试验数会
+ *     从累计中消失（计数在容量上限内单调；超过上限后可能回落）。这是容量与单调性的取舍，
+ *     默认 200 条运行（约 1600 次试验）之外才会出现，未做单独的计数器持久化。
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -26,9 +37,9 @@ export type AutoResearchMode = 'strategy' | 'factor';
 /** 单轮迭代的显式采信决策 */
 export type AutoResearchDecision = 'keep' | 'discard';
 
-/** 循环停止原因 */
+/** 循环停止原因（budget_trials = 同一标的的累计试验预算用尽） */
 export type AutoResearchStopReason =
-  'completed' | 'budget_iterations' | 'budget_duration' | 'no_hypotheses';
+  'completed' | 'budget_iterations' | 'budget_duration' | 'budget_trials' | 'no_hypotheses';
 
 /** 预算约束 */
 export interface ResearchBudget {
@@ -36,6 +47,12 @@ export interface ResearchBudget {
   maxIterations: number;
   /** 最大执行时长（毫秒，夹紧至 [100, 60000]） */
   maxDurationMs: number;
+  /**
+   * 累计试验预算：台账内同一标的、同一数据上「历史已评估次数 + 本次评估次数」的上限（正整数）。
+   * 缺省 = 不设上限。超出即停止评估并以 budget_trials 收尾——预算用尽后正确的动作是换数据
+   * 或放弃该假设，而不是继续在同一份数据上试到通过为止。
+   */
+  maxCumulativeTrials?: number;
 }
 
 /** 过拟合与稳健性门禁阈值 */
@@ -54,6 +71,21 @@ export interface ResearchGates {
   requireCscvPass: boolean;
   /** CSCV 回测过拟合概率 PBO 上限 ∈ [0, 1]（默认 0.5） */
   maxPbo: number;
+  /**
+   * 以下为稳健性门禁：均默认关闭，且只在策略模式生效（因子模式没有「成交」与买入持有基准，
+   * 解析时会提示不适用）。三项分别对应 PrismQuant 判定门的 (a)(b) 跑赢基准、(d) 执行延迟
+   * 衰减、(f) 高成本下仍成立。
+   */
+  /** 是否要求候选夏普跑赢买入持有基准 */
+  requireBeatBenchmark?: boolean;
+  /** 跑赢基准的年化夏普超额下限（仅 requireBeatBenchmark 时生效；缺省 0 = 严格跑赢即可） */
+  minSharpeExcess?: number;
+  /** 执行延迟稳健性：成交再顺延一根 bar 后，相对基准的夏普超额保留率下限 ∈ [0, 1]（0/缺省 = 关闭） */
+  minDelayRetention?: number;
+  /** 成本压力：买卖单边各加计的基点数（0/缺省 = 关闭） */
+  costStressBps?: number;
+  /** 成本压力下相对基准的年化夏普超额下限（缺省 0 = 加压后仍须跑赢基准） */
+  minStressedSharpeExcess?: number;
 }
 
 /** 单个候选研究假设 */
@@ -99,6 +131,16 @@ export interface AutoResearchIterationMetrics {
   samples: number;
   /** 交易次数（策略模式；因子模式为 0） */
   tradeCount: number;
+  /** 买入持有基准的年化夏普（仅策略模式内置评估器提供；因子模式 / 自定义评估器未给出时缺省） */
+  benchmarkSharpe?: number | null;
+  /** 相对基准的年化夏普超额 = sharpeRatio − benchmarkSharpe */
+  sharpeExcess?: number | null;
+  /** 成交再顺延一根 bar（T+2 开盘）后的年化夏普；未启用延迟门禁时为 null */
+  delayedSharpe?: number | null;
+  /** 延迟一日后的夏普超额保留率（下限 0）；原超额 ≤ 0 时无定义、记 null（门禁不适用）；未启用延迟门禁时为 null */
+  delayRetention?: number | null;
+  /** 单边加计 costStressBps 后的年化夏普；未启用成本压力门禁时为 null */
+  stressedSharpe?: number | null;
 }
 
 /** 单次迭代的完整留痕 */
@@ -115,6 +157,8 @@ export interface AutoResearchIterationRecord {
   reason: string;
   /** 本轮评估耗时（毫秒） */
   durationMs: number;
+  /** 截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N */
+  trialsSoFar?: number;
 }
 
 /** 候选池 CSCV 汇总 */
@@ -127,6 +171,30 @@ export interface AutoResearchCscvSummary {
   maxPbo: number;
 }
 
+/**
+ * 预注册与可复现信息：把「跑之前声明了什么、用的是哪份数据、此前试过多少次」钉进台账。
+ * 事后修改研究计划或更换数据重跑，新记录的指纹必然不同——「先看结果再改判据」会留下痕迹。
+ */
+export interface AutoResearchRegistration {
+  /** 解析后研究计划的 SHA-256：假设、参数、门禁、预算任一改动都会改变指纹 */
+  programHash: string;
+  /** 计划声明的全部候选 id（含因预算截断而未评估者） */
+  candidateIds: string[];
+  /** 输入数据的 SHA-256（策略模式 = OHLCV 序列；因子模式 = 截面观测或多标的面板）；无数据时为 null */
+  dataFingerprint: string | null;
+  /** 输入数据区间与规模；无数据时为 null */
+  dataRange: {
+    start: string;
+    end: string;
+    /** 数据点数（策略模式 = K 线根数；因子模式 = 截面观测条数或面板 K 线总数） */
+    points: number;
+  } | null;
+  /** 本次运行之前，台账内同一标的上已评估过的试验数（计入 DSR 的搜索次数 N） */
+  priorTrials: number;
+  /** 累计试验数 = priorTrials + 本次已评估数 */
+  cumulativeTrials: number;
+}
+
 /** 单次自主研究运行的台账记录 */
 export interface AutoResearchRunRecord {
   id: string;
@@ -137,6 +205,8 @@ export interface AutoResearchRunRecord {
   stockCode?: string;
   budget: ResearchBudget;
   gates: ResearchGates;
+  /** 预注册指纹与试验计数（旧版台账的存量记录可能没有） */
+  registration?: AutoResearchRegistration | null;
   incumbent: AutoResearchIterationRecord | null;
   iterations: AutoResearchIterationRecord[];
   summary: {
@@ -178,7 +248,8 @@ const DEFAULT_LEDGER_FILE = path.join(DATA_ROOT, 'autoResearchLedger.json');
 /** 台账容量上限：超出后淘汰最旧运行记录 */
 export const MAX_AUTO_RESEARCH_RUNS = 200;
 
-let storeCache: { file: string; store: LedgerStore } | null = null;
+/** 读取结果缓存：键 = 路径 + mtime + size，外部写入后不会读到陈旧内容 */
+let storeCache: { key: string; store: LedgerStore } | null = null;
 
 /** 清空内存缓存（测试隔离或外部修改文件后重读） */
 export function resetAutoResearchLedgerCache(): void {
@@ -216,23 +287,44 @@ export function resolveAutoResearchLedgerPaths(opts: AutoResearchLedgerOptions =
   return { jsonPath, markdownPath };
 }
 
-function readStore(opts: AutoResearchLedgerOptions = {}): LedgerStore {
+/** 台账读取结果：degraded = 源文件不可读或结构不合法，空 items 不代表「没有历史」 */
+interface StoreReadResult {
+  store: LedgerStore;
+  degraded: boolean;
+}
+
+function readStore(opts: AutoResearchLedgerOptions = {}): StoreReadResult {
   const { jsonPath } = resolveAutoResearchLedgerPaths(opts);
-  if (storeCache && storeCache.file === jsonPath) return storeCache.store;
-  let store: LedgerStore;
+  let key = jsonPath;
   try {
-    if (!fs.existsSync(jsonPath)) {
-      store = { items: [] };
-    } else {
-      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as LedgerStore;
-      store = parsed && Array.isArray(parsed.items) ? parsed : { items: [] };
+    if (fs.existsSync(jsonPath)) {
+      const stat = fs.statSync(jsonPath);
+      key = `${jsonPath}|${stat.mtimeMs}|${stat.size}`;
     }
   } catch {
-    // 文件损坏或瞬时读失败：返回空台账但不钉进缓存，避免下次写入覆盖历史
-    return { items: [] };
+    /* stat 失败：沿用路径键，下面仍会走读取分支并按结果判定 degraded */
   }
-  storeCache = { file: jsonPath, store };
-  return store;
+  if (storeCache && storeCache.key === key) {
+    return { store: storeCache.store, degraded: false };
+  }
+
+  if (!fs.existsSync(jsonPath)) {
+    const store: LedgerStore = { items: [] };
+    storeCache = { key, store };
+    return { store, degraded: false };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as LedgerStore;
+    if (parsed && Array.isArray(parsed.items)) {
+      storeCache = { key, store: parsed };
+      return { store: parsed, degraded: false };
+    }
+    // 结构不合法：不缓存空台账——否则下一次写入会把历史覆盖成只剩新记录
+    return { store: { items: [] }, degraded: true };
+  } catch {
+    // 文件损坏或瞬时读失败：同样不缓存，交由调用方 fail-closed
+    return { store: { items: [] }, degraded: true };
+  }
 }
 
 function atomicWriteFile(filePath: string, content: string): boolean {
@@ -265,7 +357,8 @@ function writeStore(store: LedgerStore, opts: AutoResearchLedgerOptions = {}): b
     storeCache = null;
     return false;
   }
-  storeCache = { file: jsonPath, store };
+  // 不缓存写入结果：下次读取按 mtime/size 重新判定，外部同时写入也能读到最新内容
+  storeCache = null;
   return true;
 }
 
@@ -285,6 +378,54 @@ function fmtNum(v: number | null | undefined, digits = 3): string {
   return v.toFixed(digits);
 }
 
+/** 门禁一行摘要：既有五项 + 启用时的稳健性门禁 */
+function describeGates(gates: ResearchGates): string {
+  const base = `minWF=${gates.minWalkForwardRatio}, maxDD=${gates.maxDrawdown}%, minDSR=${gates.minDsr}, minSamples=${gates.minSamples}, CSCV=${gates.requireCscvPass ? `pbo<=${gates.maxPbo}` : 'off'}`;
+  const robustness: string[] = [];
+  if (gates.requireBeatBenchmark) {
+    robustness.push(`跑赢基准(夏普超额>=${gates.minSharpeExcess ?? 0})`);
+  }
+  if ((gates.minDelayRetention ?? 0) > 0) {
+    robustness.push(`延迟一日保留率>=${gates.minDelayRetention}`);
+  }
+  if ((gates.costStressBps ?? 0) > 0) {
+    robustness.push(
+      `成本压力${gates.costStressBps}bps(夏普超额>=${gates.minStressedSharpeExcess ?? 0})`,
+    );
+  }
+  return robustness.length > 0 ? `${base}, 稳健性: ${robustness.join(', ')}` : base;
+}
+
+/** 预注册指纹与试验计数（旧版台账的存量记录没有 registration 时不渲染） */
+function describeRegistration(run: AutoResearchRunRecord): string[] {
+  const reg = run.registration;
+  if (!reg) return [];
+  const fp = (v: string | null | undefined): string => (v ? `\`${v.slice(0, 16)}\`` : '-');
+  const range = reg.dataRange
+    ? `${reg.dataRange.start} ~ ${reg.dataRange.end}（${reg.dataRange.points} 个数据点）`
+    : '未提供';
+  return [
+    `- **预注册指纹**: program=${fp(reg.programHash)} · data=${fp(reg.dataFingerprint)} · 声明候选 ${reg.candidateIds.length} 个`,
+    `- **数据区间**: ${range}`,
+    `- **累计试验**: 历史 ${reg.priorTrials} + 本次 ${run.summary.evaluated} = ${reg.cumulativeTrials}（DSR 按累计试验次数校正）`,
+  ];
+}
+
+/** 现任最优的稳健性指标（对应门禁启用且指标存在时才渲染） */
+function describeRobustness(m: AutoResearchIterationMetrics): string[] {
+  if (typeof m.benchmarkSharpe !== 'number') return [];
+  const parts = [
+    `夏普超额 ${fmtNum(m.sharpeExcess, 2)}（基准夏普 ${fmtNum(m.benchmarkSharpe, 2)}）`,
+  ];
+  if (typeof m.delayRetention === 'number') {
+    parts.push(`延迟一日成交的夏普超额保留率 ${(m.delayRetention * 100).toFixed(0)}%`);
+  }
+  if (typeof m.stressedSharpe === 'number') {
+    parts.push(`加压成本后夏普 ${fmtNum(m.stressedSharpe, 2)}`);
+  }
+  return [`- **稳健性（现任最优）**: ${parts.join(' · ')}`];
+}
+
 /** 将单次自主研究运行渲染为可复现 Markdown 报告片段 */
 export function renderAutoResearchRunMarkdown(run: AutoResearchRunRecord): string {
   const lines: string[] = [
@@ -293,12 +434,14 @@ export function renderAutoResearchRunMarkdown(run: AutoResearchRunRecord): strin
     `- **时间**: ${run.createdAt}`,
     `- **模式 / 目标**: \`${run.mode}\` / \`${run.objective}\`${run.stockCode ? ` · 标的 \`${run.stockCode}\`` : ''}`,
     `- **结果**: 评估 ${run.summary.evaluated}/${run.summary.totalCandidates}，保留 ${run.summary.kept}，淘汰 ${run.summary.discarded}，耗时 ${run.summary.durationMs}ms，停止原因 \`${run.summary.stopReason}\``,
-    `- **门禁**: minWF=${run.gates.minWalkForwardRatio}, maxDD=${run.gates.maxDrawdown}%, minDSR=${run.gates.minDsr}, minSamples=${run.gates.minSamples}, CSCV=${run.gates.requireCscvPass ? `pbo<=${run.gates.maxPbo}` : 'off'}`,
+    `- **门禁**: ${describeGates(run.gates)}`,
+    ...describeRegistration(run),
   ];
 
   if (run.incumbent) {
     lines.push(
       `- **现任最优**: \`${run.incumbent.hypothesis.id}\` (${escapeCell(run.incumbent.hypothesis.label)}) · score=${fmtNum(run.incumbent.metrics.objectiveScore, 4)}, sharpe=${fmtNum(run.incumbent.metrics.sharpeRatio, 2)}, maxDD=${fmtNum(run.incumbent.metrics.maxDrawdown, 2)}%, DSR=${fmtNum(run.incumbent.metrics.dsr, 3)}`,
+      ...describeRobustness(run.incumbent.metrics),
     );
   } else {
     lines.push('- **现任最优**: 无（全部候选未通过门禁）');
@@ -353,7 +496,9 @@ export function recordAutoResearchRun(
   input: AutoResearchRunInput,
   opts: AutoResearchLedgerOptions = {},
 ): AutoResearchRunRecord | null {
-  const store = readStore(opts);
+  const { store, degraded } = readStore(opts);
+  // 源文件不可读/结构不合法：拒绝写回，避免把可能仍可人工修复的历史覆盖成只剩新记录
+  if (degraded) return null;
   const item: AutoResearchRunRecord = {
     ...input,
     id: makeRunId(),
@@ -377,7 +522,7 @@ export function recordAutoResearchRunAsync(
 export function listAutoResearchRuns(
   opts: AutoResearchLedgerOptions & { limit?: number } = {},
 ): AutoResearchRunRecord[] {
-  const items = [...readStore(opts).items].sort(byCreatedAtDesc);
+  const items = [...readStore(opts).store.items].sort(byCreatedAtDesc);
   const limit = Number.isFinite(opts.limit) ? Math.max(1, Math.floor(opts.limit!)) : 20;
   return items.slice(0, limit);
 }
@@ -386,7 +531,7 @@ export function listAutoResearchRuns(
 export function summarizeAutoResearchLedger(
   opts: AutoResearchLedgerOptions = {},
 ): AutoResearchLedgerSummary {
-  const items = [...readStore(opts).items].sort(byCreatedAtDesc);
+  const items = [...readStore(opts).store.items].sort(byCreatedAtDesc);
   let totalIterations = 0;
   let totalKept = 0;
   let totalDiscarded = 0;
@@ -413,6 +558,56 @@ export function summarizeAutoResearchLedger(
     lastProgramName: items.length > 0 ? items[0].programName : null,
     bestIncumbentScore: bestScore === null ? null : Math.round(bestScore * 10000) / 10000,
   };
+}
+
+/** 试验计数的归属范围：判定一条历史记录算不算「在同一份数据上试过」 */
+export interface TrialScope {
+  mode: AutoResearchMode;
+  /** 策略模式按标的区分；因子模式是截面研究，不按标的区分 */
+  stockCode: string;
+  /** 本次运行的数据区间；未知时传 null（此时同范围内的历史运行全部计入） */
+  dataRange: { start: string; end: string } | null;
+}
+
+/** 累计试验计数的读取结果 */
+export interface PriorTrialCount {
+  /** 台账内可计入的历史试验数；degraded 为 true 时不可信 */
+  trials: number;
+  /** 台账不可读或结构不合法：调用方必须 fail-closed，不能把「读不出」当成「没有历史」 */
+  degraded: boolean;
+}
+
+/**
+ * 汇总本次运行之前的累计试验数（供 DSR 的搜索次数 N 使用）。
+ *
+ * 只有「同一研究模式 + 同一标的（策略模式）+ 数据区间重叠」的历史运行才计入——换一段
+ * 不重叠的数据重做研究，是对新样本的独立检验，不该被旧账拖累。三条取舍：
+ *   - 历史记录没有数据区间（旧版台账）时无法证明用的是另一段数据，照常计入；
+ *   - 只统计已入账的运行：dryRun 演练不落盘，因此不计数（演练同样会看到结果，
+ *     想靠反复演练搜索参数再「正式」跑一次的，属于使用纪律问题，台账无法替人把关）；
+ *   - 台账不可读/结构不合法时返回 degraded（计数为 0 但**不可用**），由调用方拒绝运行，
+ *     避免把「读不出历史」当成「历史 0 次试验」而放宽 DSR 与累计预算；
+ *   - 台账容量上限淘汰最旧记录后，被淘汰记录携带的试验数会从累计中消失（见模块头注释）。
+ */
+export function countPriorAutoResearchTrials(
+  scope: TrialScope,
+  opts: AutoResearchLedgerOptions = {},
+): PriorTrialCount {
+  const { store, degraded } = readStore(opts);
+  if (degraded) return { trials: 0, degraded: true };
+  let trials = 0;
+  for (const run of store.items) {
+    if (run.mode !== scope.mode) continue;
+    if (scope.mode === 'strategy' && (run.stockCode ?? '') !== scope.stockCode) continue;
+    const prior = run.registration?.dataRange ?? null;
+    const disjoint =
+      prior !== null &&
+      scope.dataRange !== null &&
+      (prior.start > scope.dataRange.end || prior.end < scope.dataRange.start);
+    if (disjoint) continue;
+    trials += run.summary?.evaluated ?? 0;
+  }
+  return { trials, degraded: false };
 }
 
 /** 清空台账（测试隔离用） */

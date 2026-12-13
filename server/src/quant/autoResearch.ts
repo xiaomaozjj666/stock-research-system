@@ -15,7 +15,19 @@
  *   3. 有界且确定性：严格遵守 `maxIterations` 与 `maxDurationMs` 预算，无随机源；
  *      同输入同结果，便于回归测试与复核。
  *   4. 双格式台账：每轮结果经 autoResearchLedger 原子写入 JSON + Markdown。
+ *   5. 预注册可复核：运行把研究计划指纹、数据指纹与区间、声明候选、累计试验数写进台账
+ *      （autoResearchLedger.registration），事后改判据或换数据重跑都会留下指纹差异。
+ *   6. 试验计数只增：DSR 的搜索次数 N = 台账内同一标的历史试验数 + 本轮序号；
+ *      可选 budget.maxCumulativeTrials 给「在同一份数据上试到通过为止」设上限。
+ *   7. 稳健性门禁（默认关闭、仅策略模式）：跑赢买入持有基准 / 执行延迟一日后的超额
+ *      保留率 / 成本压力下仍成立。
+ *
+ * 第 5~7 项的思路借鉴自 PrismQuant（Apache-2.0）的预注册模板、试验计数器与判定门：
+ * 仅借设计思路，未复制其代码或文本。
  */
+import { createHash } from 'node:crypto';
+
+import { sharpeRatioAnalyzer } from './analyzers.js';
 import { runBacktest } from './backtestEngine.js';
 import {
   dailyReturns,
@@ -25,6 +37,7 @@ import {
   skewness,
 } from './backtestEvaluator.js';
 import { computePbo } from './cscv.js';
+import { A_SHARE_COST_MODEL, type CostModel } from './costModel.js';
 import { evaluateFactor, factorReturns, type FactorObservation } from './factorEvaluation.js';
 import {
   buildExpressionContext,
@@ -35,6 +48,7 @@ import { computeBacktestTearsheet } from './tearsheet.js';
 import type { OHLCVData, StrategyConfig } from './types.js';
 import { walkForwardBacktest } from './walkForward.js';
 import {
+  countPriorAutoResearchTrials,
   recordAutoResearchRun,
   renderAutoResearchRunMarkdown,
   type AutoResearchCscvSummary,
@@ -44,6 +58,7 @@ import {
   type AutoResearchLedgerOptions,
   type AutoResearchMode,
   type AutoResearchObjective,
+  type AutoResearchRegistration,
   type AutoResearchRunRecord,
   type AutoResearchStopReason,
   type ResearchBudget,
@@ -59,6 +74,7 @@ export type {
   AutoResearchLedgerOptions,
   AutoResearchMode,
   AutoResearchObjective,
+  AutoResearchRegistration,
   AutoResearchRunRecord,
   AutoResearchStopReason,
   ResearchBudget,
@@ -144,6 +160,8 @@ export interface AutoResearchRunResult {
   stockCode: string;
   dryRun: boolean;
   ledgerSaved: boolean;
+  /** 预注册指纹与累计试验数（与研究计划、输入数据一一对应） */
+  registration: AutoResearchRegistration;
   incumbent: AutoResearchIterationRecord | null;
   iterations: AutoResearchIterationRecord[];
   summary: {
@@ -190,13 +208,15 @@ const MAX_GRID_EXPANSION = 200;
 export const DEFAULT_RESEARCH_PROGRAM_MD = `# A股量化策略自主研究计划
 
 name: A股趋势与均值回归自主研究
-description: 基于均线交叉、动量突破与均值回归候选族的有界自主筛选循环，执行 Walk-Forward / DSR / CSCV 防过拟合门禁。
+description: 基于均线交叉、动量突破与均值回归候选族的有界自主筛选循环，执行 Walk-Forward / DSR / CSCV 防过拟合门禁与稳健性门禁。
 objective: composite
 mode: strategy
 
 ## Budget
 - maxIterations: 8
 - maxDurationMs: 10000
+<!-- 可选：同一标的的累计试验预算（含台账内历史运行），超出即以 budget_trials 停止 -->
+<!-- - maxCumulativeTrials: 60 -->
 
 ## Gates
 - minWalkForwardRatio: 0.5
@@ -206,6 +226,10 @@ mode: strategy
 - minSamples: 40
 - requireCscvPass: true
 - maxPbo: 0.5
+<!-- 稳健性门禁（仅策略模式）：跑赢买入持有基准 / 成交再延迟一日后的超额保留率 / 单边加计 10bps 成本后仍跑赢基准 -->
+- requireBeatBenchmark: true
+- minDelayRetention: 0.5
+- costStressBps: 10
 
 ## Hypotheses
 - id: ma_5_20 | label: 均线交叉 5/20（基准） | type: ma_cross | params: shortPeriod=5, longPeriod=20 | rationale: 经典短中趋势跟踪基线
@@ -708,6 +732,13 @@ export function parseResearchProgram(markdown: string): ParseResearchProgramResu
         } else {
           budget.maxDurationMs = Math.floor(n);
         }
+      } else if (key === 'maxcumulativetrials' || key === 'max_cumulative_trials') {
+        const n = parseNumberStrict(val);
+        if (n === null || !Number.isInteger(n) || n < 1) {
+          errors.push(`budget.maxCumulativeTrials 需为正整数：${val}`);
+        } else {
+          budget.maxCumulativeTrials = n;
+        }
       } else {
         warnings.push(`已忽略未识别的 budget 字段：${keyRaw}`);
       }
@@ -760,6 +791,41 @@ export function parseResearchProgram(markdown: string): ParseResearchProgramResu
           errors.push(`gates.maxPbo 需位于 (0, 1]：${val}`);
         } else {
           gates.maxPbo = n;
+        }
+      } else if (key === 'requirebeatbenchmark' || key === 'require_beat_benchmark') {
+        const b = parseBool(val);
+        if (b === null) {
+          errors.push(`gates.requireBeatBenchmark 需为布尔值：${val}`);
+        } else {
+          gates.requireBeatBenchmark = b;
+        }
+      } else if (key === 'minsharpeexcess' || key === 'min_sharpe_excess') {
+        const n = parseNumberStrict(val);
+        if (n === null || Math.abs(n) > 10) {
+          errors.push(`gates.minSharpeExcess 需为位于 [-10, 10] 的数值：${val}`);
+        } else {
+          gates.minSharpeExcess = n;
+        }
+      } else if (key === 'mindelayretention' || key === 'min_delay_retention') {
+        const n = parseNumberStrict(val);
+        if (n === null || n < 0 || n > 1) {
+          errors.push(`gates.minDelayRetention 需位于 [0, 1]：${val}`);
+        } else {
+          gates.minDelayRetention = n;
+        }
+      } else if (key === 'coststressbps' || key === 'cost_stress_bps') {
+        const n = parseNumberStrict(val);
+        if (n === null || n <= 0 || n > 500) {
+          errors.push(`gates.costStressBps 需为位于 (0, 500] 的数值（基点）：${val}`);
+        } else {
+          gates.costStressBps = n;
+        }
+      } else if (key === 'minstressedsharpeexcess' || key === 'min_stressed_sharpe_excess') {
+        const n = parseNumberStrict(val);
+        if (n === null || Math.abs(n) > 10) {
+          errors.push(`gates.minStressedSharpeExcess 需为位于 [-10, 10] 的数值：${val}`);
+        } else {
+          gates.minStressedSharpeExcess = n;
         }
       } else {
         warnings.push(`已忽略未识别的 gates 字段：${keyRaw}`);
@@ -835,6 +901,11 @@ export function parseResearchProgram(markdown: string): ParseResearchProgramResu
   const inferredMode: AutoResearchMode =
     explicitMode ??
     (combined.length > 0 && combined.every((h) => h.kind === 'factor') ? 'factor' : 'strategy');
+  if (inferredMode === 'factor' && hasRobustnessGates(gates)) {
+    warnings.push(
+      '稳健性门禁（requireBeatBenchmark / minDelayRetention / costStressBps）仅适用于策略模式，因子模式下不生效',
+    );
+  }
 
   if (errors.length > 0) {
     return {
@@ -895,10 +966,20 @@ export function computeObjectiveScore(
   }
 }
 
+/** 是否启用了任一稳健性门禁 */
+function hasRobustnessGates(gates: ResearchGates): boolean {
+  return (
+    gates.requireBeatBenchmark === true ||
+    (gates.minDelayRetention ?? 0) > 0 ||
+    (gates.costStressBps ?? 0) > 0
+  );
+}
+
 /** 逐项核对过拟合与稳健性门禁，返回精确失败原因数组 */
 export function evaluateResearchGates(
   metrics: AutoResearchIterationMetrics,
   gates: ResearchGates,
+  mode: AutoResearchMode = 'strategy',
 ): string[] {
   const failed: string[] = [];
 
@@ -924,6 +1005,56 @@ export function evaluateResearchGates(
       failed.push('CSCV 检验样本不足（需 ≥4 个对齐时点与 ≥2 列策略收益）');
     } else if (metrics.cscvPbo > gates.maxPbo) {
       failed.push(`CSCV 过拟合概率超限（PBO=${metrics.cscvPbo.toFixed(3)} > ${gates.maxPbo}）`);
+    }
+  }
+
+  // === 稳健性门禁（默认关闭）===
+  // 只有策略模式可判定：因子模式评估的是截面预测力，没有「成交时点」与买入持有基准。
+  if (mode === 'strategy' && hasRobustnessGates(gates)) {
+    if (typeof metrics.benchmarkSharpe !== 'number') {
+      // 门禁要求判定却拿不到基准：按未通过处理，不因为缺数据而放行
+      failed.push('稳健性门禁缺少买入持有基准夏普，无法判定（需使用内置策略评估器）');
+    } else {
+      const bench = metrics.benchmarkSharpe;
+      // 与报告口径一致：优先用已计算的 sharpeExcess（同一组舍入值），缺省时再重算
+      const excess =
+        typeof metrics.sharpeExcess === 'number'
+          ? metrics.sharpeExcess
+          : metrics.sharpeRatio - bench;
+      // 「超额 > 下限」为通过：下限 0（缺省）即严格跑赢；设负值则允许最多落后该幅度
+      const minExcess = gates.minSharpeExcess ?? 0;
+      if (gates.requireBeatBenchmark && !(excess > minExcess)) {
+        failed.push(
+          `未跑赢买入持有基准（夏普超额 ${excess.toFixed(3)}，需 > ${minExcess}；基准夏普 ${bench.toFixed(2)}）`,
+        );
+      }
+      const minDelay = gates.minDelayRetention ?? 0;
+      if (minDelay > 0) {
+        if (metrics.delayRetention === null) {
+          // 原超额 ≤ 0：不存在「超额保留率」，延迟门禁不适用；
+          // 是否跑赢基准由 requireBeatBenchmark 判定（未开启时由使用者自行取舍）
+        } else if (typeof metrics.delayRetention !== 'number') {
+          failed.push('执行延迟稳健性无法判定（缺少延迟一日成交后的夏普）');
+        } else if (!(metrics.delayRetention >= minDelay)) {
+          failed.push(
+            `执行延迟一日后夏普超额保留率未达标（${metrics.delayRetention.toFixed(3)} < ${minDelay}）`,
+          );
+        }
+      }
+      const stressBps = gates.costStressBps ?? 0;
+      if (stressBps > 0) {
+        const minStressed = gates.minStressedSharpeExcess ?? 0;
+        if (typeof metrics.stressedSharpe !== 'number') {
+          failed.push('成本压力稳健性无法判定（缺少加压成本后的夏普）');
+        } else {
+          const stressedExcess = metrics.stressedSharpe - bench;
+          if (!(stressedExcess > minStressed)) {
+            failed.push(
+              `成本压力（单边 +${stressBps}bps）下未跑赢基准（夏普超额 ${stressedExcess.toFixed(3)}，需 > ${minStressed}）`,
+            );
+          }
+        }
+      }
     }
   }
 
@@ -1035,9 +1166,80 @@ function evaluateStrategyHypothesis(
       dsr: round4(dsr),
       samples,
       tradeCount: bt.tradeCount,
+      ...evaluateRobustness(ohlcv, strategy, bt.sharpeRatio ?? 0, gates),
     },
     dailyReturnSeries: retSeries,
     benchmarkReturnSeries: benchSeries,
+  };
+}
+
+/**
+ * 超额保留率：加压后「相对基准的夏普超额」占原超额的比例，下限 0。
+ * 原超额 ≤ 0（本就没跑赢基准）时「保留率」没有定义，返回 null 让门禁判为不适用——
+ * 是否跑赢由 requireBeatBenchmark 单独判定，避免把「本来就没超额」误报成「延迟导致失效」。
+ */
+function excessRetention(sharpe: number, degradedSharpe: number, bench: number): number | null {
+  const excess = sharpe - bench;
+  if (!(excess > 0)) return null;
+  return round4(Math.max(0, (degradedSharpe - bench) / excess));
+}
+
+/**
+ * 策略候选的稳健性指标（全部相对买入持有基准）。基准夏普总是计算（无额外回测成本）；
+ * 「延迟一日成交」与「成本压力」各需一次重跑，只在对应门禁启用时才执行。
+ */
+function evaluateRobustness(
+  ohlcv: OHLCVData[],
+  strategy: StrategyConfig,
+  sharpe: number,
+  gates: ResearchGates,
+): Pick<
+  AutoResearchIterationMetrics,
+  'benchmarkSharpe' | 'sharpeExcess' | 'delayedSharpe' | 'delayRetention' | 'stressedSharpe'
+> {
+  // 基准夏普与策略同一分析器口径（252 日年化、同一无风险利率）。用未舍入的归一化收盘曲线：
+  // BacktestResult.benchmark 是 2 位小数的展示曲线，差分会引入舍入噪音
+  const base = ohlcv[0]?.close ?? 0;
+  const benchmarkSharpeRaw =
+    base > 0
+      ? sharpeRatioAnalyzer.compute({
+          equityCurve: ohlcv.map((b) => ({ date: b.date, value: (b.close / base) * 100 })),
+          trades: [],
+          costRate: 0,
+        })
+      : 0;
+  // 与报告口径一致：超额由「已展示的两位小数夏普」相减，门禁比较与报告值完全相同
+  const sharpeShown = round4(sharpe);
+  const benchmarkSharpe = round4(benchmarkSharpeRaw);
+
+  let delayedSharpe: number | null = null;
+  let delayRetention: number | null = null;
+  if ((gates.minDelayRetention ?? 0) > 0) {
+    delayedSharpe = round4(
+      runBacktest(ohlcv, strategy, undefined, { executionDelayBars: 1 }).sharpeRatio ?? 0,
+    );
+    delayRetention = excessRetention(sharpeShown, delayedSharpe, benchmarkSharpe);
+  }
+
+  let stressedSharpe: number | null = null;
+  const stressBps = gates.costStressBps ?? 0;
+  if (stressBps > 0) {
+    // 候选策略固定使用 A_SHARE_COST_MODEL（见 evaluateStrategyHypothesis），在它之上单边加计
+    const extra = stressBps / 10_000;
+    const stressed: CostModel = {
+      ...A_SHARE_COST_MODEL,
+      openRate: A_SHARE_COST_MODEL.openRate + extra,
+      closeRate: A_SHARE_COST_MODEL.closeRate + extra,
+    };
+    stressedSharpe = round4(runBacktest(ohlcv, strategy, stressed).sharpeRatio ?? 0);
+  }
+
+  return {
+    benchmarkSharpe,
+    sharpeExcess: round4(sharpeShown - benchmarkSharpe),
+    delayedSharpe,
+    delayRetention,
+    stressedSharpe,
   };
 }
 
@@ -1171,6 +1373,113 @@ function evaluateFactorHypothesis(
   };
 }
 
+/** 规范化 JSON：对象键按字典序输出（数组顺序保持），同一语义结构恒得同一字符串 */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, val) => {
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      const entries = Object.entries(val as Record<string, unknown>);
+      entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      return Object.fromEntries(entries);
+    }
+    return val;
+  });
+}
+
+/**
+ * 研究计划指纹：对解析后的规范结构取 SHA-256。
+ * 只看语义不看排版——同一份计划在 Markdown 写法上的空白/分节差异不改变指纹；而假设、参数、
+ * 门禁、预算、目标函数任一改动都会改变指纹。用于事后核对「跑的时候声明的到底是什么」。
+ */
+export function computeProgramHash(program: ResearchProgram): string {
+  return createHash('sha256')
+    .update(
+      canonicalJson({
+        name: program.name,
+        description: program.description ?? null,
+        objective: program.objective,
+        mode: program.mode,
+        budget: program.budget,
+        gates: program.gates,
+        hypotheses: program.hypotheses,
+        parameterGrid: program.parameterGrid ?? null,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+}
+
+/** 输入数据指纹与区间描述 */
+interface InputDataInfo {
+  fingerprint: string | null;
+  range: AutoResearchRegistration['dataRange'];
+}
+
+/** 把一根 K 线喂进哈希：字段顺序固定，数值用最短往返表示 */
+function hashBar(hash: ReturnType<typeof createHash>, bar: OHLCVData): void {
+  hash.update(`${bar.date},${bar.open},${bar.high},${bar.low},${bar.close},${bar.volume}\n`);
+}
+
+/**
+ * 输入数据指纹与区间：把「跑的是哪份数据」钉进台账，数据被修订或替换后指纹即变。
+ * 策略模式取 OHLCV 序列；因子模式优先取截面观测，无观测时取多标的 K 线面板。
+ */
+function describeInputData(
+  input: Pick<AutoResearchRunInputParams, 'ohlcv' | 'observations' | 'panel'>,
+  mode: AutoResearchMode,
+): InputDataInfo {
+  const hash = createHash('sha256');
+
+  if (mode === 'strategy') {
+    const bars = input.ohlcv ?? [];
+    if (bars.length === 0) return { fingerprint: null, range: null };
+    for (const bar of bars) hashBar(hash, bar);
+    return {
+      fingerprint: hash.digest('hex'),
+      range: { start: bars[0].date, end: bars[bars.length - 1].date, points: bars.length },
+    };
+  }
+
+  const observations = input.observations ?? [];
+  if (observations.length > 0) {
+    let start = observations[0].date;
+    let end = start;
+    for (const o of observations) {
+      const periods = Object.keys(o.returns).sort((a, b) => Number(a) - Number(b));
+      hash.update(
+        `${o.date}|${o.symbol ?? ''}|${o.value}|${periods.map((p) => `${p}=${o.returns[Number(p)]}`).join(',')}\n`,
+      );
+      if (o.date < start) start = o.date;
+      if (o.date > end) end = o.date;
+    }
+    return {
+      fingerprint: hash.digest('hex'),
+      range: { start, end, points: observations.length },
+    };
+  }
+
+  const panel = input.panel ?? [];
+  if (panel.length === 0) return { fingerprint: null, range: null };
+  let points = 0;
+  let start: string | null = null;
+  let end: string | null = null;
+  for (const item of panel) {
+    hash.update(`#${item.symbol}\n`);
+    for (const bar of item.bars) {
+      hashBar(hash, bar);
+      points += 1;
+    }
+    if (item.bars.length > 0) {
+      const first = item.bars[0].date;
+      const last = item.bars[item.bars.length - 1].date;
+      if (start === null || first < start) start = first;
+      if (end === null || last > end) end = last;
+    }
+  }
+  return start === null || end === null
+    ? { fingerprint: null, range: null }
+    : { fingerprint: hash.digest('hex'), range: { start, end, points } };
+}
+
 /**
  * 执行一轮有界确定性自主研究循环（AutoResearch Loop）。
  *
@@ -1198,6 +1507,28 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
   const stockCode = (input.stockCode ?? '000001').trim() || '000001';
   const dryRun = input.dryRun === true;
   const candidates = program.hypotheses;
+  const dataInfo = describeInputData(input, program.mode);
+  const programHash = computeProgramHash(program);
+  // 试验计数只增（台账容量内）：先数出台账里同一标的、同一数据上已经试过多少次，本轮从该序号继续。
+  // 台账不可读时 fail-closed——把「读不出历史」当成「历史 0 次」会同时放宽 DSR 与累计预算。
+  const priorInfo = countPriorAutoResearchTrials(
+    { mode: program.mode, stockCode, dataRange: dataInfo.range },
+    input.ledgerOptions,
+  );
+  if (priorInfo.degraded) {
+    throw new Error(
+      '自主研究台账不可读或结构不合法，无法计算累计试验数；为避免按「历史 0 次试验」放宽 DSR 与累计试验预算，本次运行中止。请修复或移走该台账后重试。',
+    );
+  }
+  const priorTrials = priorInfo.trials;
+  const registration: AutoResearchRegistration = {
+    programHash,
+    candidateIds: candidates.map((h) => h.id),
+    dataFingerprint: dataInfo.fingerprint,
+    dataRange: dataInfo.range,
+    priorTrials,
+    cumulativeTrials: priorTrials,
+  };
 
   if (candidates.length === 0) {
     const runStub: AutoResearchRunRecord = {
@@ -1209,6 +1540,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       stockCode,
       budget: program.budget,
       gates: program.gates,
+      registration,
       incumbent: null,
       iterations: [],
       summary: {
@@ -1229,6 +1561,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       stockCode,
       dryRun,
       ledgerSaved: false,
+      registration,
       incumbent: null,
       iterations: [],
       summary: runStub.summary,
@@ -1253,10 +1586,17 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       stopReason = 'budget_duration';
       break;
     }
+    // 累计试验预算：历史试验 + 本轮已评估数达到上限即停（再试就是在同一份数据上继续挖）
+    const trialCap = program.budget.maxCumulativeTrials;
+    if (trialCap !== undefined && priorTrials + iterations.length >= trialCap) {
+      stopReason = 'budget_trials';
+      break;
+    }
 
     const iterStart = clock();
     const hypothesis = candidates[idx];
     const iterationNum = iterations.length + 1;
+    const trialsSoFar = priorTrials + iterationNum;
 
     let rawMetrics: Omit<AutoResearchIterationMetrics, 'objectiveScore' | 'cscvPbo'>;
     let overrideCscvPbo: number | null | undefined;
@@ -1277,7 +1617,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
         hypothesis,
         input.observations,
         input.panel,
-        iterationNum,
+        trialsSoFar,
       );
       rawMetrics = evaluated.metrics;
       dailySeries = evaluated.dailyReturnSeries;
@@ -1291,7 +1631,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
         input.ohlcv,
         stockCode,
         program.gates,
-        iterationNum,
+        trialsSoFar,
       );
       rawMetrics = evaluated.metrics;
       dailySeries = evaluated.dailyReturnSeries;
@@ -1311,7 +1651,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       cscvPbo,
     };
 
-    const failedGates = evaluateResearchGates(metrics, program.gates);
+    const failedGates = evaluateResearchGates(metrics, program.gates, program.mode);
     let decision: AutoResearchDecision;
     let promoted = false;
     let reason: string;
@@ -1341,6 +1681,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       failedGates,
       reason,
       durationMs: Math.max(0, clock() - iterStart),
+      trialsSoFar,
     };
 
     iterations.push(iterRecord);
@@ -1350,6 +1691,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
   const kept = iterations.filter((it) => it.decision === 'keep').length;
   const discarded = iterations.length - kept;
   const totalDurationMs = Math.max(0, clock() - startMs);
+  registration.cumulativeTrials = priorTrials + iterations.length;
 
   const summary = {
     totalCandidates: candidates.length,
@@ -1367,6 +1709,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     stockCode,
     budget: program.budget,
     gates: program.gates,
+    registration,
     incumbent,
     iterations,
     summary,
@@ -1388,6 +1731,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     stockCode,
     dryRun,
     ledgerSaved: persisted !== null,
+    registration,
     incumbent,
     iterations,
     summary,

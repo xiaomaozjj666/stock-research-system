@@ -244,23 +244,27 @@ router.post('/api/quant/analyze', quantLimiter, circuitBreakerGuard, async (req,
     ) {
       factorOverlayUsed = factorOverlayFromCompositeAlpha(compositeAlpha);
     }
+    // 实际生效的策略配置：回测与审计/优化必须用同一个对象。此前回测用「基础配置 + 自动注入
+    // 的叠加层」，而编排层拿的是不含叠加层的基础配置——审计器看不到自动注入的新闻/因子
+    // 叠加层（其未来函数检查形同虚设），Walk-Forward 也在另一套配置上重跑，两处口径分叉。
+    const effectiveStrategy: StrategyConfig = {
+      ...strategyConfig,
+      // since=新闻最早发布日；items=分段情绪时间线（引擎按各 bar 已知新闻严格时序叠加）
+      ...(newsOverlayUsed ? { newsOverlay: newsOverlayUsed } : {}),
+      // 因子叠加层：组合 alpha 翻成建仓姿态；与新闻姿态取 min（AND 语义），不叠加放大
+      ...(factorOverlayUsed || strategyConfig.factorOverlay
+        ? { factorOverlay: (factorOverlayUsed ?? strategyConfig.factorOverlay) as FactorOverlay }
+        : {}),
+    };
     if (newsOverlayUsed || factorOverlayUsed || strategyConfig.factorOverlay) {
-      backtestResult = runBacktest(ohlcvData, {
-        ...strategyConfig,
-        // since=新闻最早发布日；items=分段情绪时间线（引擎按各 bar 已知新闻严格时序叠加）
-        ...(newsOverlayUsed ? { newsOverlay: newsOverlayUsed } : {}),
-        // 因子叠加层：组合 alpha 翻成建仓姿态；与新闻姿态取 min（AND 语义），不叠加放大
-        ...(factorOverlayUsed || strategyConfig.factorOverlay
-          ? { factorOverlay: (factorOverlayUsed ?? strategyConfig.factorOverlay) as FactorOverlay }
-          : {}),
-      });
+      backtestResult = runBacktest(ohlcvData, effectiveStrategy);
     }
 
     // （因子与组合 alpha 已在上方 step 3.5–3.7 提前计算，供回测叠加层使用）
 
-    // 4. 编排子Agent：数据质量、审计、优化
+    // 4. 编排子Agent：数据质量、审计、优化（审计看到的是实际生效的配置）
     const { dataQuality, audit, optimization } = await orchestrate(
-      strategyConfig,
+      effectiveStrategy,
       ohlcvData,
       backtestResult,
     );

@@ -111,6 +111,11 @@ export type AutoResearchBudget = {
    * 约束：最小 100；最大 60000
    */
   maxDurationMs: number;
+  /**
+   * 累计试验预算：台账内同一标的、数据区间重叠的历史运行已评估次数 + 本次评估次数的上限；缺省不设上限，超出即以 budget_trials 停止
+   * 约束：最小 1
+   */
+  maxCumulativeTrials?: number;
 };
 
 export type AutoResearchCscvSummary = {
@@ -137,6 +142,22 @@ export type AutoResearchGates = {
   requireCscvPass: boolean;
   /** CSCV PBO 过拟合概率上限 ∈ (0,1] */
   maxPbo: number;
+  /** 稳健性门禁：是否要求候选夏普跑赢买入持有基准（默认不要求；仅策略模式生效） */
+  requireBeatBenchmark?: boolean;
+  /** 跑赢基准的年化夏普超额下限，需严格大于（缺省 0 = 严格跑赢；负值 = 允许最多落后该幅度） */
+  minSharpeExcess?: number;
+  /**
+   * 稳健性门禁：成交再顺延一根 bar（T+2 开盘）后，相对基准的夏普超额保留率下限 ∈ [0,1]（缺省 0 = 关闭）
+   * 约束：最小 0；最大 1
+   */
+  minDelayRetention?: number;
+  /**
+   * 稳健性门禁：买卖单边各加计的成本基点数 ∈ (0, 500]（缺省 0 = 关闭）
+   * 约束：最大 500
+   */
+  costStressBps?: number;
+  /** 成本压力下相对基准的年化夏普超额下限，需严格大于（缺省 0 = 加压后仍须跑赢基准） */
+  minStressedSharpeExcess?: number;
 };
 
 export type AutoResearchHypothesis = {
@@ -167,6 +188,16 @@ export type AutoResearchIterationMetrics = {
   cscvPbo: number | null;
   samples: number;
   tradeCount: number;
+  /** 买入持有基准的年化夏普（仅策略模式内置评估器提供） */
+  benchmarkSharpe?: number | null;
+  /** 相对基准的年化夏普超额 = sharpeRatio − benchmarkSharpe */
+  sharpeExcess?: number | null;
+  /** 成交再顺延一根 bar（T+2 开盘）后的年化夏普；未启用延迟门禁时为 null */
+  delayedSharpe?: number | null;
+  /** 延迟一日后的夏普超额保留率（下限 0）；原超额 ≤ 0 时无定义、记 null（门禁不适用，是否跑赢由 requireBeatBenchmark 判定）；未启用延迟门禁时为 null */
+  delayRetention?: number | null;
+  /** 单边加计 costStressBps 后的年化夏普；未启用成本压力门禁时为 null */
+  stressedSharpe?: number | null;
 };
 
 export type AutoResearchIterationRecord = {
@@ -178,6 +209,8 @@ export type AutoResearchIterationRecord = {
   failedGates: string[];
   reason: string;
   durationMs: number;
+  /** 截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N */
+  trialsSoFar?: number;
 };
 
 export type AutoResearchLedgerSummary = {
@@ -216,6 +249,25 @@ export type AutoResearchProgram = {
   parameterGrid?: AutoResearchParameterGrid;
 };
 
+export type AutoResearchRegistration = {
+  /** 解析后研究计划的 SHA-256：假设、参数、门禁、预算任一改动都会改变指纹 */
+  programHash: string;
+  /** 计划声明的全部候选 id（含因预算截断而未评估者） */
+  candidateIds: string[];
+  /** 输入数据的 SHA-256（策略模式 = OHLCV 序列；因子模式 = 截面观测或多标的面板）；无数据时为 null */
+  dataFingerprint: string | null;
+  dataRange: {
+    start: string;
+    end: string;
+    /** 数据点数（策略模式 = K 线根数；因子模式 = 截面观测条数或面板 K 线总数） */
+    points: number;
+  } | null;
+  /** 本次运行之前，台账内同一标的上已评估过的试验数（计入 DSR 的搜索次数 N） */
+  priorTrials: number;
+  /** 累计试验数 = priorTrials + 本次已评估数 */
+  cumulativeTrials: number;
+};
+
 export type AutoResearchRunRecord = {
   id: string;
   createdAt: string;
@@ -225,6 +277,8 @@ export type AutoResearchRunRecord = {
   stockCode?: string;
   budget: AutoResearchBudget;
   gates: AutoResearchGates;
+  /** 预注册指纹与累计试验数（旧版台账的存量记录可能没有） */
+  registration?: AutoResearchRegistration | null;
   incumbent: AutoResearchIterationRecord | null;
   iterations: AutoResearchIterationRecord[];
   summary: {
@@ -233,7 +287,8 @@ export type AutoResearchRunRecord = {
     kept: number;
     discarded: number;
     durationMs: number;
-    stopReason: 'completed' | 'budget_iterations' | 'budget_duration' | 'no_hypotheses';
+    stopReason:
+      'completed' | 'budget_iterations' | 'budget_duration' | 'budget_trials' | 'no_hypotheses';
   };
   cscv: AutoResearchCscvSummary | null;
 };
@@ -246,6 +301,8 @@ export type AutoResearchRunResult = {
   stockCode: string;
   dryRun: boolean;
   ledgerSaved: boolean;
+  /** 预注册指纹与累计试验数（与研究计划、输入数据一一对应） */
+  registration: AutoResearchRegistration;
   incumbent: AutoResearchIterationRecord | null;
   iterations: AutoResearchIterationRecord[];
   summary: {
@@ -254,7 +311,8 @@ export type AutoResearchRunResult = {
     kept: number;
     discarded: number;
     durationMs: number;
-    stopReason: 'completed' | 'budget_iterations' | 'budget_duration' | 'no_hypotheses';
+    stopReason:
+      'completed' | 'budget_iterations' | 'budget_duration' | 'budget_trials' | 'no_hypotheses';
   };
   cscv: AutoResearchCscvSummary | null;
   /** 本次运行的可复现 Markdown 实验报告 */

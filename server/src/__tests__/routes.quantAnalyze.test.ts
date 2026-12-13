@@ -260,6 +260,10 @@ describe('POST /api/quant/analyze 主路径', () => {
     expect(res.body.backtest).toBeDefined();
     // 新闻叠加层生效 → limitations 必须披露其口径（不得静默叠加）
     expect(res.body.limitations).toContain('新闻');
+    // 自动注入的新闻叠加层必须随「实际生效的配置」进入编排层（审计/优化看到同一份配置）；
+    // 否则审计器的未来函数检查与 Walk-Forward 会在不含叠加层的另一套配置上重跑
+    const auditedStrategy = mocks.orchestrate.mock.calls[0][0] as StrategyConfig;
+    expect(auditedStrategy.newsOverlay?.items?.length).toBeGreaterThan(0);
   });
 
   it('含显式 factorOverlay 的策略 → 200，因子叠加层进入回测且披露姿态', async () => {
@@ -273,6 +277,9 @@ describe('POST /api/quant/analyze 主路径', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.strategy.factorOverlay).toMatchObject({ direction: 'up', posture: 0.7 });
+    // 编排层（审计/优化）收到的配置必须带同一份因子叠加层
+    const auditedStrategy = mocks.orchestrate.mock.calls[0][0] as StrategyConfig;
+    expect(auditedStrategy.factorOverlay).toMatchObject({ direction: 'up', posture: 0.7 });
     // 引擎回报 factorAware 时应附带姿态披露；若引擎未采纳亦不算失败（如实断言二者之一）
     if (res.body.backtest.factorAware) {
       expect(res.body.limitations).toContain('组合 alpha 信号叠加已生效');

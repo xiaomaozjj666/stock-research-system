@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/TypeScript-7-3178C6" alt="TypeScript" />
   <img src="https://img.shields.io/badge/React-19-61DAFB" alt="React 19" />
   <img src="https://img.shields.io/badge/Express-5-000000" alt="Express 5" />
-  <img src="https://img.shields.io/badge/tests-4034%20cases-brightgreen" alt="4034 测试用例" />
+  <img src="https://img.shields.io/badge/tests-4109%20cases-brightgreen" alt="4109 测试用例" />
   <a href="https://github.com/xiaomaozjj666/stock-research-system/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/stock-research-system/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -76,7 +76,7 @@ flowchart TB
 蜡烛图（红涨绿跌）、MA5/10/20/60 均线、BOLL 布林通道、MACD、成交量、日/周/月周期切换、区间缩放、右侧价格轴与最新价标线、吸顶 OHLC 图例。
 
 **量化回测与防过拟合评估**
-可配置策略（均线交叉 / 动量 / 均值回归）回测引擎：**双层防前视**（K 线数据截止校验剔除区间外行 + **T+1 信号延迟成交**：信号日收盘生成、次一交易日开盘价成交）、**可插拔交易成本模型**（A 股真实费率：佣金万 2.5 双边 + 印花税万 5 仅卖出单边 + 最低佣金 5 元 + 二次方市场冲击）、**可插拔绩效分析器**（总收益 / 年化 / Sharpe / Sortino / 最大回撤 / 胜率 / 盈亏比，可自定义扩展）；并以 Deflated Sharpe Ratio（DSR）、CSCV 回测过拟合概率（PBO）、Walk-Forward 样本外检验扣除"多试取优"的搜索偏差。
+可配置策略（均线交叉 / 动量 / 均值回归）回测引擎：**双层防前视**（K 线数据截止校验剔除区间外行 + **T+1 信号延迟成交**：信号日收盘生成、次一交易日开盘价成交）、**可插拔交易成本模型**（A 股真实费率：佣金万 2.5 双边 + 印花税万 5 仅卖出单边 + 最低佣金 5 元 + 二次方市场冲击）、**可插拔绩效分析器**（总收益 / 年化 / Sharpe / Sortino / 最大回撤 / 胜率 / 盈亏比，可自定义扩展）；并以 Deflated Sharpe Ratio（DSR）、CSCV 回测过拟合概率（PBO）、Walk-Forward 样本外检验扣除"多试取优"的搜索偏差。新闻情绪叠加在**撮合时**按「开盘前已知」取值：同日盘中才发布的新闻不进当日开盘建仓；引擎另提供「成交再延迟一根 bar」的执行延迟选项，用于识别依赖精确成交时日的脆弱策略。
 
 **因子研究闭环（截面评估 · 因子实验室 · 组合回测）**
 五族真实数据因子（量价 / 基本面 PIT / 事件：分红·回购·解禁·PEAD·龙虎榜 / 技术形态 / 两融）按日截面评估：Spearman IC + Newey-West HAC + Holm 多重检验 + 分层收益 + Walk-Forward 样本外稳定性。受限 DSL 因子实验室：白名单表达式（无 eval 无注入面）、批量假设验证共享面板、实验台账带 FDR 折扣（全历史试错的期望假阳性如实计入）。因子组合回测：top-N 等权周期调仓、A 股真实成本、**T+1 次日开盘撮合**（t 收盘决策、t+1 开盘成交，消除同 bar 决策-成交前视），候选宇宙等权为因子中性基准。
@@ -175,7 +175,7 @@ API 层默认**不鉴权**，与本机自用场景的既有行为一致。要把
 
 ## 量化内核
 
-量化层对标 backtrader / qlib / GS Quant 三个高 star 开源引擎的架构提炼，落地以下设计：
+量化层对标 backtrader / qlib / GS Quant 三个高 star 开源引擎的架构提炼，落地以下设计；2026-12 起另对照 PrismQuant 等项目的预注册与证伪纪律，补充了防前视与可复核性设计（仅借思路，未复制代码）：
 
 | 设计                | 借鉴来源                            | 说明                                                                                                                                |
 | ------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -190,6 +190,10 @@ API 层默认**不鉴权**，与本机自用场景的既有行为一致。要把
 | 断点续跑            | TradingAgents                       | 按阶段落盘 checkpoint，中断后从最后成功阶段恢复，成功后自动清除，含 TTL 过期保护                                                    |
 | 决策-结果闭环       | TradingAgents                       | 评级台账回填实际收益与相对沪深300超额，统计命中率并注入仲裁（从"观点漂移"到"观点兑现"）                                             |
 | 时间序列计量        | statsmodels（纯函数重实现）         | `quant/timeseries/`：ADF 单位根、GARCH(1,1)+EGARCH(1,1) 波动率、Engle-Granger 协整（价差半衰期）、ARIMA(p,d,0)、Kalman 时变对冲比率 |
+| 执行延迟稳健性      | PrismQuant（判定门 d）              | `runBacktest` 的 `executionDelayBars`：成交再顺延一根 bar 重跑，识别依赖精确成交时日的脆弱策略（自主研究据此设「延迟一日」门禁）    |
+| 跑赢基准与成本压力  | PrismQuant（判定门 a·b·f）          | 候选夏普须严格跑赢买入持有基准，且单边加计成本后仍跑赢（默认关闭，内置研究模板已启用）                                              |
+| 预注册与试验计数    | PrismQuant（预注册 / 试验计数）     | 自主研究把计划 SHA-256、数据指纹与区间、累计试验数写入台账；DSR 的搜索次数跨运行累加（台账容量内），可设累计预算上限                |
+| 未来扰动不变性测试  | PrismQuant / Freqtrade              | `quant/__tests__/lookaheadInvariance.test.ts`：把 t 之后的数据改成极端值或直接截断，断言 t 及之前的输出逐位不变，并含阳性对照       |
 
 ## 技术架构
 
@@ -215,7 +219,7 @@ server/          Express API 服务
 **技术栈**
 
 - Monorepo（npm workspaces）：`server/`（Express 5 + TypeScript）+ `client/`（React 19 + Vite 8 + ECharts 6）
-- 测试：Vitest（服务 / 量化 / 研究 Agent / 前端组件，4034 用例 / 302 个测试文件，行覆盖 94.81% / statements 92.78% / functions 94.63% / branches 84.32%）+ Playwright（E2E 26 用例）+ GitHub Actions CI（质量门禁 + 覆盖率阈值 + 体积预算 + E2E）
+- 测试：Vitest（服务 / 量化 / 研究 Agent / 前端组件，4109 用例 / 303 个测试文件，行覆盖 94.83% / statements 92.80% / functions 94.64% / branches 84.47%）+ Playwright（E2E 26 用例）+ GitHub Actions CI（质量门禁 + 覆盖率阈值 + 体积预算 + E2E）
 
 ## 快速开始
 
@@ -380,7 +384,7 @@ npm run mcp:serve     # stdio JSON-RPC 2.0
 ## 测试与质量
 
 ```bash
-npm test              # Vitest 全量单测（4034 用例 / 302 个测试文件：服务 / 量化 / 研究 Agent / 前端组件）
+npm test              # Vitest 全量单测（4109 用例 / 303 个测试文件：服务 / 量化 / 研究 Agent / 前端组件）
 npm run test:e2e      # Playwright 端到端（26 用例，真实浏览器 + 隔离数据）
 npm run lint          # 代码检查：ESLint（JS/风格，忽略 *.ts/*.tsx）+ oxlint（server/src、client/src、e2e）
 npm run format:check  # Prettier 格式检查
@@ -391,7 +395,7 @@ npm run size:budget   # 打包体积预算（按 chunk 核对，超预算即失�
 
 - **CI 门禁**（GitHub Actions）：依赖审计 / lint / 格式 / 双端类型检查 / 双端 build /
   打包体积预算 / 全量测试 + 覆盖率阈值（lines ≥ 92% / statements ≥ 91% / functions ≥ 93% / branches ≥ 83%）/ Playwright E2E（`--retries=1`）。
-- **覆盖率统计口径**：`server/src/routes/**` **已纳入**分母（2026-09-28 起）。此前整目录被排除，等于体量最大的业务逻辑文件（`routes/quant.ts`，时为 2100+ 行，现已拆分为 quantCore/quantCrossSection/quantOps）不构成任何门禁；纳入后仅下降约 1.3 个点且四项阈值仍全部通过。当前基线 lines 94.81% / statements 92.78% / functions 94.63% / branches 84.32%。仍然排除的只有 `index.ts`（入口组装）、`middleware.ts`（中间件）与真实网络/子进程模块。
+- **覆盖率统计口径**：`server/src/routes/**` **已纳入**分母（2026-09-28 起）。此前整目录被排除，等于体量最大的业务逻辑文件（`routes/quant.ts`，时为 2100+ 行，现已拆分为 quantCore/quantCrossSection/quantOps）不构成任何门禁；纳入后仅下降约 1.3 个点且四项阈值仍全部通过。当前基线 lines 94.83% / statements 92.80% / functions 94.64% / branches 84.47%。仍然排除的只有 `index.ts`（入口组装）、`middleware.ts`（中间件）与真实网络/子进程模块。
 - **打包体积预算**（`client/scripts/check-bundle-size.mjs`）：逐 chunk 核对上限，echarts 606 kB 这类大头不再顶着 1000 kB 的 warning 阈值"静默增长"——warning 不会 fail，预算会。除总量（当前合计 1232.87 kB / 预算 1300 kB）外还单独卡**首屏入口体积**（index.html 直接引用的 JS/CSS，当前 426.17 kB / 预算 500 kB）：echarts 是懒加载块，不进首屏；只看总量会掩盖"入口被报告组件撑大"的问题（报告组件已拆为独立 `report` chunk，入口 108.88 → 41.10 kB）。本轮无损削减包括：图例改用 `LegendPlain`（-5.74 kB）、雷达图改轻量 SVG（-11.85 kB）、删除 7 组零引用的历史样式（-1.62 kB）、历史页 CSS 改路由级按需加载（index.css 100.78 → 96.96 kB，首屏 -3.8 kB）；总量剩余约 67 kB、首屏剩余约 74 kB。下限由 ECharts + React 固定底噪（约 825 kB）决定，再往下只能删图表或缩放交互。
 - **受控评估**：`compareBacktests` 输出 DSR（扣除搜索偏差）与 Bootstrap 置信区间；`quant/cscv.ts` 以组合对称交叉验证计算过拟合概率（PBO）；`walkForward.ts` 以 OOS 夏普 < 70% × IS 夏普判定过拟合。
 - **改进闭环（RSI）**：`quant/improvementLoop.ts` 用历史实验台账**回放**候选采信判据——较早 70% 挑候选、较新 30% 做决策，且必须同时满足三条才落盘：验证集上**决策准确率**（采信了扛住样本外的因子、剔除了没扛住的，两者都算对）更高、样本外稳定的**绝对条数不减**、配对差异通过 **McNemar 精确检验**（双侧 p < 0.05）。每次改动连同改前改后指标、检验统计量（不一致对 b/c 与 p 值）、依据与试过的候选记入 `quant/improvementLedger.ts`；`/api/improvement/status|run|history` 可查、可演练（`dryRun` 不落盘）、可回滚（删除策略文件即回到出厂判据）。判据本身由 `quant/harnessPolicy.ts` 持有，默认值与改造前逐字一致。

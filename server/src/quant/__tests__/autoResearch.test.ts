@@ -3,8 +3,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { sharpeRatioAnalyzer } from '../analyzers.js';
 import {
   computeObjectiveScore,
+  computeProgramHash,
+  DEFAULT_RESEARCH_GATES,
   DEFAULT_RESEARCH_PROGRAM_MD,
   evaluateResearchGates,
   expandParameterGrid,
@@ -13,7 +16,12 @@ import {
   type AutoResearchIterationMetrics,
   type ResearchGates,
 } from '../autoResearch.js';
-import { listAutoResearchRuns } from '../autoResearchLedger.js';
+import {
+  countPriorAutoResearchTrials,
+  listAutoResearchRuns,
+  recordAutoResearchRun,
+  type AutoResearchRunInput,
+} from '../autoResearchLedger.js';
 import type { FactorObservation } from '../factorEvaluation.js';
 import type { OHLCVData } from '../types.js';
 
@@ -299,7 +307,16 @@ objective: composite
       ohlcv,
       ledgerOptions: { ledgerPath },
     });
+    // 全新台账上的演练：没有任何历史试验，与 r1 逐指标一致（同输入同结果的确定性）
     const r2 = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath: path.join(tmpDir, 'strat-run-fresh.json') },
+    });
+    // 同一台账上的再次运行：r1 已入账 4 次试验，本轮 DSR 按累计试验数校正（只会更保守）
+    const r3 = runAutoResearch({
       program: md,
       stockCode: '600519',
       ohlcv,
@@ -309,11 +326,26 @@ objective: composite
 
     expect(r1.ledgerSaved).toBe(true);
     expect(r2.ledgerSaved).toBe(false);
+    expect(r3.ledgerSaved).toBe(false);
     expect(r1.summary.evaluated).toBe(4);
     expect(r1.summary.stopReason).toBe('completed');
     expect(r1.cscv).not.toBeNull();
     expect(r1.cscv!.numStrategies).toBe(4);
     expect(r1.iterations.map((i) => i.metrics)).toEqual(r2.iterations.map((i) => i.metrics));
+    // r3 与 r1 除 DSR 外逐指标一致；DSR 随累计试验数增加而不升
+    // （composite 目标分含 DSR 项，故 objectiveScore 同样随之下降，比较时一并排除）
+    const zeroDsr = (m: AutoResearchIterationMetrics) => ({ ...m, dsr: 0, objectiveScore: 0 });
+    expect(r3.iterations.map((i) => zeroDsr(i.metrics))).toEqual(
+      r1.iterations.map((i) => zeroDsr(i.metrics)),
+    );
+    r3.iterations.forEach((it, k) => {
+      expect(it.metrics.dsr).toBeLessThanOrEqual(r1.iterations[k].metrics.dsr);
+      expect(it.metrics.objectiveScore).toBeLessThanOrEqual(
+        r1.iterations[k].metrics.objectiveScore,
+      );
+    });
+    expect(r1.iterations.map((i) => i.trialsSoFar)).toEqual([1, 2, 3, 4]);
+    expect(r3.iterations.map((i) => i.trialsSoFar)).toEqual([5, 6, 7, 8]);
     expect(fs.existsSync(ledgerPath)).toBe(true);
     expect(fs.existsSync(mdPath)).toBe(true);
     expect(listAutoResearchRuns({ ledgerPath }).length).toBe(1);
@@ -525,5 +557,588 @@ mode: factor
     });
     expect(emptyRes.summary.stopReason).toBe('no_hypotheses');
     expect(emptyRes.incumbent).toBeNull();
+    // 空假设也留下预注册指纹（声明了什么、准备了哪份数据）
+    expect(emptyRes.registration.candidateIds).toEqual([]);
+    expect(emptyRes.registration.programHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(emptyRes.registration.dataRange).toBeNull();
+  });
+});
+
+// ============================================================
+// 预注册可复核 / 累计试验计数 / 稳健性门禁
+//（思路借鉴 PrismQuant，Apache-2.0；仅借设计，未复制代码或文本）
+// ============================================================
+
+/** 宽松门禁：不因既有门禁淘汰候选，便于单独观察稳健性门禁 */
+const PERMISSIVE_GATES_MD = `## Gates
+- minWalkForwardRatio: 0
+- maxDrawdown: 100
+- minDsr: 0
+- minPsr: 0
+- minSamples: 10
+- requireCscvPass: false
+`;
+
+describe('稳健性门禁的声明与判定', () => {
+  /** 既有七项门禁全放宽，作为新增门禁的对照底座 */
+  const off: ResearchGates = {
+    minWalkForwardRatio: 0,
+    maxDrawdown: 100,
+    minDsr: 0,
+    minPsr: 0,
+    minSamples: 4,
+    requireCscvPass: false,
+    maxPbo: 1,
+  };
+  const base: AutoResearchIterationMetrics = {
+    objectiveScore: 0,
+    sharpeRatio: 1.5,
+    calmarRatio: 2,
+    icIr: null,
+    icMean: null,
+    walkForwardRatio: 0.7,
+    walkForwardFolds: 3,
+    maxDrawdown: 12,
+    annualizedReturn: 24,
+    totalReturn: 50,
+    psr: 0.9,
+    dsr: 0.8,
+    cscvPbo: 0.25,
+    samples: 120,
+    tradeCount: 10,
+    benchmarkSharpe: 0.8,
+    sharpeExcess: 0.7,
+    delayedSharpe: 1.2,
+    delayRetention: 0.6,
+    stressedSharpe: 1.0,
+  };
+
+  it('默认关闭：未声明时既有七项门禁的判定不变，默认模板则启用三道稳健性门禁', () => {
+    expect(evaluateResearchGates(base, off)).toEqual([]);
+    expect(evaluateResearchGates({ ...base, sharpeExcess: -5 }, off)).toEqual([]);
+    expect(DEFAULT_RESEARCH_GATES.requireBeatBenchmark).toBeUndefined();
+    expect(DEFAULT_RESEARCH_GATES.minDelayRetention).toBeUndefined();
+    expect(DEFAULT_RESEARCH_GATES.costStressBps).toBeUndefined();
+    const template = parseResearchProgram(DEFAULT_RESEARCH_PROGRAM_MD);
+    expect(template.valid).toBe(true);
+    expect(template.program!.gates).toMatchObject({
+      requireBeatBenchmark: true,
+      minDelayRetention: 0.5,
+      costStressBps: 10,
+    });
+  });
+
+  it('跑赢基准：夏普超额须严格大于下限（下限 0 = 严格跑赢，负值 = 允许最多落后该幅度）', () => {
+    const on: ResearchGates = { ...off, requireBeatBenchmark: true };
+    expect(evaluateResearchGates(base, on)).toEqual([]);
+    // 持平：夏普与基准相等 ⇔ sharpeExcess = 0（真实指标恒自洽，这里按同一口径构造）
+    const tie = { ...base, sharpeRatio: base.benchmarkSharpe as number, sharpeExcess: 0 };
+    expect(evaluateResearchGates(tie, on)).toEqual([expect.stringContaining('未跑赢买入持有基准')]);
+    expect(evaluateResearchGates(base, { ...on, minSharpeExcess: 1 })).toEqual([
+      expect.stringContaining('需 > 1'),
+    ]);
+    // 允许落后 0.5：落后 0.2 通过，落后 0.7 淘汰
+    const lenient: ResearchGates = { ...on, minSharpeExcess: -0.5 };
+    expect(
+      evaluateResearchGates({ ...base, sharpeExcess: -0.2, sharpeRatio: 0.6 }, lenient),
+    ).toEqual([]);
+    expect(
+      evaluateResearchGates({ ...base, sharpeRatio: 0.1, sharpeExcess: -0.7 }, lenient),
+    ).toEqual([expect.stringContaining('未跑赢买入持有基准')]);
+  });
+
+  it('执行延迟稳健性与成本压力：各自与下限比较，逐项给出精确原因', () => {
+    const on: ResearchGates = { ...off, minDelayRetention: 0.5, costStressBps: 10 };
+    expect(evaluateResearchGates(base, on)).toEqual([]);
+    const weak = { ...base, delayRetention: 0.3, stressedSharpe: 0.5 }; // 加压后落后基准 0.3
+    const failures = evaluateResearchGates(weak, on);
+    expect(failures).toHaveLength(2);
+    expect(failures[0]).toContain('执行延迟一日后夏普超额保留率未达标');
+    expect(failures[1]).toContain('成本压力（单边 +10bps）下未跑赢基准');
+    // 只提高成本压力下限 → 0.2 的加压超额不够
+    expect(evaluateResearchGates(base, { ...on, minStressedSharpeExcess: 0.5 })).toEqual([
+      expect.stringContaining('成本压力'),
+    ]);
+  });
+
+  it('因子模式下稳健性门禁不生效；解析时给出不适用告警', () => {
+    const on: ResearchGates = { ...off, requireBeatBenchmark: true, minDelayRetention: 0.9 };
+    expect(
+      evaluateResearchGates({ ...base, sharpeExcess: -5, delayRetention: 0 }, on, 'factor'),
+    ).toEqual([]);
+    const parsed = parseResearchProgram(
+      `# 因子计划\nmode: factor\n${PERMISSIVE_GATES_MD}- requireBeatBenchmark: true\n## Hypotheses\n- id: f1 | kind: factor | expression: -ret\n`,
+    );
+    expect(parsed.valid).toBe(true);
+    expect(parsed.warnings.some((w) => w.includes('仅适用于策略模式'))).toBe(true);
+  });
+
+  it('门禁启用但指标缺失时按未通过处理（fail-closed），不因缺数据而放行', () => {
+    const on: ResearchGates = {
+      ...off,
+      requireBeatBenchmark: true,
+      minDelayRetention: 0.5,
+      costStressBps: 10,
+    };
+    const noBench: AutoResearchIterationMetrics = { ...base };
+    delete noBench.benchmarkSharpe;
+    expect(evaluateResearchGates(noBench, on)).toEqual([
+      expect.stringContaining('稳健性门禁缺少买入持有基准夏普'),
+    ]);
+    const noDelay: AutoResearchIterationMetrics = { ...base };
+    delete noDelay.delayRetention;
+    expect(evaluateResearchGates(noDelay, on)).toEqual([
+      expect.stringContaining('执行延迟稳健性无法判定'),
+    ]);
+    const noStress: AutoResearchIterationMetrics = { ...base };
+    delete noStress.stressedSharpe;
+    expect(evaluateResearchGates(noStress, on)).toEqual([
+      expect.stringContaining('成本压力稳健性无法判定'),
+    ]);
+  });
+
+  it('解析新增门禁与累计试验预算键；非法值逐项给出明确错误', () => {
+    const hypotheses = '## Hypotheses\n- ma_cross(shortPeriod=5, longPeriod=20)\n';
+    const ok = parseResearchProgram(
+      `# 稳健性门禁解析\nobjective: sharpe\n## Budget\n- maxIterations: 4\n- maxDurationMs: 10000\n- maxCumulativeTrials: 60\n${PERMISSIVE_GATES_MD}- requireBeatBenchmark: true\n- minSharpeExcess: 0.3\n- minDelayRetention: 0.5\n- costStressBps: 10\n- minStressedSharpeExcess: 0.1\n${hypotheses}`,
+    );
+    expect(ok.valid).toBe(true);
+    expect(ok.program!.budget.maxCumulativeTrials).toBe(60);
+    expect(ok.program!.gates).toMatchObject({
+      requireBeatBenchmark: true,
+      minSharpeExcess: 0.3,
+      minDelayRetention: 0.5,
+      costStressBps: 10,
+      minStressedSharpeExcess: 0.1,
+    });
+
+    const bad = parseResearchProgram(
+      `# 非法稳健性门禁\nobjective: sharpe\n## Budget\n- maxCumulativeTrials: 0\n## Gates\n- requireBeatBenchmark: maybe\n- minSharpeExcess: 99\n- minDelayRetention: 1.5\n- costStressBps: 0\n- minStressedSharpeExcess: -99\n${hypotheses}`,
+    );
+    expect(bad.valid).toBe(false);
+    for (const key of [
+      'maxCumulativeTrials',
+      'requireBeatBenchmark',
+      'minSharpeExcess',
+      'minDelayRetention',
+      'costStressBps',
+      'minStressedSharpeExcess',
+    ]) {
+      expect(bad.errors.some((e) => e.includes(key))).toBe(true);
+    }
+  });
+});
+
+describe('runAutoResearch — 预注册指纹、累计试验与稳健性指标', () => {
+  /** 确定性伪随机（LCG）：同一 seed 同一序列，失败可精确复现 */
+  function lcg(seed: number): () => number {
+    let s = seed >>> 0;
+    return () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  /** 由收盘价函数生成日线（open = 前收，含小幅上下影线与确定性成交量） */
+  function seriesOf(count: number, closeAt: (i: number) => number): OHLCVData[] {
+    const out: OHLCVData[] = [];
+    const startMs = new Date('2025-01-02T00:00:00Z').getTime();
+    let prev = closeAt(0);
+    for (let i = 0; i < count; i += 1) {
+      const close = closeAt(i);
+      out.push({
+        date: new Date(startMs + i * 86_400_000).toISOString().slice(0, 10),
+        open: prev,
+        close,
+        high: Math.max(prev, close) * 1.004,
+        low: Math.min(prev, close) * 0.996,
+        volume: 200_000 + ((i * 3571) % 90_000),
+      });
+      prev = close;
+    }
+    return out;
+  }
+
+  /** 从首根起一路上行的小噪声行情：短均线始终在长均线上方 → 均线策略全程不成交 */
+  function steadyUptrend(count = 200): OHLCVData[] {
+    const rnd = lcg(3);
+    return seriesOf(count, (i) => 100 * Math.pow(1.0015, i) * (1 + (rnd() - 0.5) * 0.004));
+  }
+
+  const addDays = (date: string, days: number): string =>
+    new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
+
+  it('不跑赢买入持有基准的候选被淘汰，并给出精确原因', () => {
+    const ohlcv = steadyUptrend();
+    const md = `# 跑赢基准门禁\nobjective: sharpe\n${PERMISSIVE_GATES_MD}- requireBeatBenchmark: true\n## Hypotheses\n- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20\n`;
+    const r = runAutoResearch({ program: md, stockCode: '600519', ohlcv, dryRun: true });
+    const m = r.iterations[0].metrics;
+    // 基准夏普可由同一分析器独立复算
+    const expected = sharpeRatioAnalyzer.compute({
+      equityCurve: ohlcv.map((b) => ({ date: b.date, value: (b.close / ohlcv[0].close) * 100 })),
+      trades: [],
+      costRate: 0,
+    });
+    expect(expected).toBeGreaterThan(1);
+    // 全程不成交：策略夏普为 0，而买入持有在单边上行里夏普显著为正
+    expect(m.tradeCount).toBe(0);
+    expect(m.sharpeRatio).toBe(0);
+    expect(m.benchmarkSharpe).toBeCloseTo(expected, 3);
+    expect(m.sharpeExcess).toBeCloseTo(-expected, 3);
+    expect(r.iterations[0].decision).toBe('discard');
+    expect(r.iterations[0].failedGates).toEqual([expect.stringContaining('未跑赢买入持有基准')]);
+    expect(r.incumbent).toBeNull();
+  });
+
+  it('启用延迟/成本压力门禁时产出对应稳健性指标，且判定与指标自洽', () => {
+    const cyc = seriesOf(220, (i) => 100 + 25 * Math.sin((2 * Math.PI * i) / 40) + 0.02 * i);
+    const md = `# 稳健性指标\nobjective: sharpe\n${PERMISSIVE_GATES_MD}- requireBeatBenchmark: true\n- minDelayRetention: 0.5\n- costStressBps: 10\n## Hypotheses\n- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: h2 | type: momentum | params: lookback=20, buyThreshold=2, sellThreshold=-2\n- id: h3 | type: mean_reversion | params: maPeriod=20, buyDeviation=-3, sellDeviation=3\n`;
+    const r = runAutoResearch({ program: md, stockCode: '600519', ohlcv: cyc, dryRun: true });
+    expect(r.summary.evaluated).toBe(3);
+    let traded = 0;
+    for (const it of r.iterations) {
+      const m = it.metrics;
+      const bench = m.benchmarkSharpe as number;
+      const excess = m.sharpeExcess as number;
+      const retention = m.delayRetention;
+      const stressedExcess = (m.stressedSharpe as number) - bench;
+      expect(Number.isFinite(bench)).toBe(true);
+      expect(Number.isFinite(m.delayedSharpe)).toBe(true);
+      expect(Number.isFinite(m.stressedSharpe)).toBe(true);
+      if (excess > 0) {
+        expect(typeof retention).toBe('number');
+        expect(retention as number).toBeGreaterThanOrEqual(0);
+      } else {
+        // 原超额 ≤ 0：「超额保留率」无定义，记 null 且延迟门禁不适用
+        expect(retention).toBeNull();
+      }
+      if (m.tradeCount > 0) traded += 1;
+      expect(m.sharpeExcess).toBeCloseTo(m.sharpeRatio - bench, 3);
+      const has = (keyword: string): boolean => it.failedGates.some((f) => f.includes(keyword));
+      // 判定与指标自洽：不押注某段行情的结果，只核对「指标越线 ⟺ 给出对应原因」
+      expect(has('未跑赢买入持有基准')).toBe(!(excess > 0));
+      expect(has('执行延迟一日后')).toBe(retention !== null && (retention as number) < 0.5);
+      expect(has('成本压力')).toBe(!(stressedExcess > 0));
+    }
+    expect(traded).toBeGreaterThan(0);
+  });
+
+  it('只开延迟门禁且候选本就没有超额时：保留率记 null、门禁不适用（不误报为延迟失效）', () => {
+    const md = `# 无超额时的延迟门禁\nobjective: sharpe\n${PERMISSIVE_GATES_MD}- minDelayRetention: 0.5\n## Hypotheses\n- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20\n`;
+    const r = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv: steadyUptrend(),
+      dryRun: true,
+    });
+    const m = r.iterations[0].metrics;
+    expect(m.sharpeExcess as number).toBeLessThan(0);
+    expect(m.delayRetention).toBeNull();
+    expect(r.iterations[0].failedGates).toEqual([]);
+  });
+
+  it('门禁关闭时不做额外重跑：稳健性指标为 null，仅基准夏普总是计算', () => {
+    const md = `# 关闭稳健性门禁\nobjective: sharpe\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20\n`;
+    const r = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv: steadyUptrend(),
+      dryRun: true,
+    });
+    const m = r.iterations[0].metrics;
+    expect(m.benchmarkSharpe).toBeGreaterThan(1);
+    expect(m.delayedSharpe).toBeNull();
+    expect(m.delayRetention).toBeNull();
+    expect(m.stressedSharpe).toBeNull();
+    // 门禁关闭时即使跑不赢基准也不淘汰（既有行为）
+    expect(r.iterations[0].failedGates).toEqual([]);
+    expect(r.iterations[0].decision).toBe('keep');
+  });
+
+  it('DSR 的搜索次数随累计试验严格递增：同一轮内逐个下降，同台账重跑后逐项更低', () => {
+    const ledgerPath = path.join(tmpDir, 'dsr-cumulative.json');
+    const ohlcv = steadyUptrend();
+    const md = `# DSR 累计试验\nobjective: sharpe\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: b | type: ma_cross | params: shortPeriod=6, longPeriod=24\n- id: c | type: ma_cross | params: shortPeriod=8, longPeriod=30\n- id: d | type: ma_cross | params: shortPeriod=10, longPeriod=40\n`;
+    const input = { program: md, stockCode: '600519', ohlcv, ledgerOptions: { ledgerPath } };
+    const first = runAutoResearch(input);
+    const second = runAutoResearch({ ...input, dryRun: true });
+
+    const dsr1 = first.iterations.map((i) => i.metrics.dsr);
+    const dsr2 = second.iterations.map((i) => i.metrics.dsr);
+    // 全程不成交 → 夏普为 0：N=1 时 DSR 恰为 0.5，之后随 N 增大严格下降
+    expect(dsr1[0]).toBeCloseTo(0.5, 4);
+    for (let k = 0; k + 1 < dsr1.length; k += 1) {
+      expect(dsr1[k]).toBeGreaterThan(dsr1[k + 1]);
+    }
+    // 同台账重跑：搜索次数从 5 起 → 每一项都低于首轮对应项；PSR 与 N 无关，保持不变
+    for (let k = 0; k < dsr1.length; k += 1) {
+      expect(dsr2[k]).toBeLessThan(dsr1[k]);
+      expect(second.iterations[k].metrics.psr).toBe(first.iterations[k].metrics.psr);
+    }
+    expect(first.iterations.map((i) => i.trialsSoFar)).toEqual([1, 2, 3, 4]);
+    expect(second.iterations.map((i) => i.trialsSoFar)).toEqual([5, 6, 7, 8]);
+  });
+
+  it('累计试验预算：同一标的历史试验计入，用尽即以 budget_trials 停止；换标的或换不重叠数据不受影响', () => {
+    const ledgerPath = path.join(tmpDir, 'trial-budget.json');
+    const ohlcv = makeSyntheticOhlcv(220);
+    const md = `# 累计试验预算\nobjective: sharpe\n## Budget\n- maxIterations: 10\n- maxDurationMs: 10000\n- maxCumulativeTrials: 6\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: b | type: ma_cross | params: shortPeriod=6, longPeriod=24\n- id: c | type: ma_cross | params: shortPeriod=8, longPeriod=30\n- id: d | type: ma_cross | params: shortPeriod=10, longPeriod=40\n`;
+    const input = {
+      program: md,
+      ohlcv,
+      stockCode: '600519',
+      ledgerOptions: { ledgerPath },
+    };
+    const first = runAutoResearch(input);
+    expect(first.registration.priorTrials).toBe(0);
+    expect(first.registration.candidateIds).toEqual(['a', 'b', 'c', 'd']);
+    expect(first.summary).toMatchObject({ evaluated: 4, stopReason: 'completed' });
+    expect(first.registration.cumulativeTrials).toBe(4);
+
+    // 历史 4 + 本轮最多 2 = 6：评估到上限即停，未评估的候选不进入本轮
+    const second = runAutoResearch(input);
+    expect(second.registration.priorTrials).toBe(4);
+    expect(second.summary).toMatchObject({ evaluated: 2, stopReason: 'budget_trials' });
+    expect(second.iterations.map((i) => i.trialsSoFar)).toEqual([5, 6]);
+    expect(second.registration.cumulativeTrials).toBe(6);
+
+    // 预算已用尽：一个都不评估
+    const third = runAutoResearch({ ...input, dryRun: true });
+    expect(third.summary).toMatchObject({ evaluated: 0, stopReason: 'budget_trials' });
+    expect(third.incumbent).toBeNull();
+    expect(third.markdownReport).toContain('历史 6 + 本次 0 = 6');
+
+    // 换标的：独立计数
+    const otherStock = runAutoResearch({ ...input, stockCode: '000001', dryRun: true });
+    expect(otherStock.registration.priorTrials).toBe(0);
+    expect(otherStock.summary.evaluated).toBe(4);
+
+    // 换一段不重叠的数据：是对新样本的独立检验，不被旧账拖累
+    const laterData = ohlcv.map((b) => ({ ...b, date: addDays(b.date, 400) }));
+    const later = runAutoResearch({ ...input, ohlcv: laterData, dryRun: true });
+    expect(later.registration.priorTrials).toBe(0);
+    expect(later.summary.evaluated).toBe(4);
+
+    // 台账里的运行记录携带 registration（按时间倒序：second 在前）
+    const stored = listAutoResearchRuns({ ledgerPath });
+    expect(stored).toHaveLength(2);
+    expect(stored[0].registration).toEqual(second.registration);
+    expect(stored[1].registration).toEqual(first.registration);
+  });
+
+  it('预注册指纹入账：与 Markdown 排版无关、与语义相关；数据改动一根 K 线指纹即变', () => {
+    const md = `# 指纹测试\nobjective: composite\n## Budget\n- maxIterations: 4\n- maxDurationMs: 10000\n## Gates\n- minWalkForwardRatio: 0\n- maxDrawdown: 80\n- minDsr: 0\n- minPsr: 0\n- minSamples: 30\n- requireCscvPass: false\n## Hypotheses\n- id: h1 | label: MA | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: h2 | type: momentum | params: lookback=15, buyThreshold=3, sellThreshold=-2\n`;
+    const parsed = parseResearchProgram(md).program!;
+    const reformatted = md
+      .replace(/\n/g, '\r\n')
+      .replace('## Gates', '## 门禁')
+      .replace('## Hypotheses', '\n\n## 假设\n')
+      .replace('- maxIterations: 4', '- maxIterations: 4   ');
+    const reparsed = parseResearchProgram(reformatted);
+    expect(reparsed.valid).toBe(true);
+    expect(reparsed.program).toEqual(parsed);
+    expect(computeProgramHash(reparsed.program!)).toBe(computeProgramHash(parsed));
+    // 语义改动都会改变指纹：门禁阈值 / 假设参数 / 假设顺序（顺序决定预算截断时谁先被评估）
+    expect(
+      computeProgramHash(
+        parseResearchProgram(md.replace('maxDrawdown: 80', 'maxDrawdown: 70')).program!,
+      ),
+    ).not.toBe(computeProgramHash(parsed));
+    expect(
+      computeProgramHash(
+        parseResearchProgram(md.replace('shortPeriod=5', 'shortPeriod=7')).program!,
+      ),
+    ).not.toBe(computeProgramHash(parsed));
+    expect(
+      computeProgramHash({ ...parsed, hypotheses: [...parsed.hypotheses].reverse() }),
+    ).not.toBe(computeProgramHash(parsed));
+
+    const ledgerPath = path.join(tmpDir, 'fingerprint.json');
+    const ohlcv = makeSyntheticOhlcv(220);
+    const r1 = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(r1.registration.programHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(r1.registration.dataFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(r1.registration.dataRange).toEqual({
+      start: ohlcv[0].date,
+      end: ohlcv[ohlcv.length - 1].date,
+      points: ohlcv.length,
+    });
+    expect(r1.registration.candidateIds).toEqual(['h1', 'h2']);
+    expect(r1.markdownReport).toContain('预注册指纹');
+    expect(r1.markdownReport).toContain('历史 0 + 本次 2 = 2');
+    expect(r1.markdownReport).toContain(ohlcv[0].date);
+
+    // 同一数据再跑（演练）：两个指纹都不变
+    const r2 = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(r2.registration.programHash).toBe(r1.registration.programHash);
+    expect(r2.registration.dataFingerprint).toBe(r1.registration.dataFingerprint);
+    expect(r2.registration.priorTrials).toBe(2);
+
+    // 改动其中一根 K 线的成交量：数据指纹变化，计划指纹不变
+    const mutated = ohlcv.map((b, i) => (i === 50 ? { ...b, volume: b.volume + 1 } : b));
+    const r3 = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv: mutated,
+      dryRun: true,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(r3.registration.dataFingerprint).not.toBe(r1.registration.dataFingerprint);
+    expect(r3.registration.programHash).toBe(r1.registration.programHash);
+  });
+
+  it('因子模式的预注册：观测面板同样有数据指纹与区间，稳健性指标不适用', () => {
+    const obs = makeFactorObservations(40, 10);
+    const md = `# 因子指纹\nobjective: ic_ir\nmode: factor\n${PERMISSIVE_GATES_MD}- requireBeatBenchmark: true\n## Hypotheses\n- id: f1 | kind: factor | params: horizon=5, direction=1\n`;
+    const r = runAutoResearch({ program: md, observations: obs, dryRun: true });
+    expect(r.registration.dataRange).toEqual({
+      start: obs[0].date,
+      end: obs[obs.length - 1].date,
+      points: obs.length,
+    });
+    expect(r.registration.dataFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(r.iterations[0].metrics.benchmarkSharpe).toBeUndefined();
+    expect(r.iterations[0].decision).toBe('keep');
+  });
+
+  it('countPriorAutoResearchTrials：旧版无 registration 的记录保守计入，区间不重叠的记录不计入', () => {
+    const ledgerPath = path.join(tmpDir, 'prior-trials.json');
+    const legacy: AutoResearchRunInput = {
+      programName: 'legacy',
+      objective: 'sharpe',
+      mode: 'strategy',
+      stockCode: '600519',
+      budget: { maxIterations: 4, maxDurationMs: 10000 },
+      gates: { ...DEFAULT_RESEARCH_GATES },
+      incumbent: null,
+      iterations: [],
+      summary: {
+        totalCandidates: 3,
+        evaluated: 3,
+        kept: 0,
+        discarded: 3,
+        durationMs: 1,
+        stopReason: 'completed',
+      },
+      cscv: null,
+    };
+    recordAutoResearchRun(legacy, { ledgerPath });
+    recordAutoResearchRun(
+      {
+        ...legacy,
+        programName: 'disjoint-range',
+        summary: { ...legacy.summary, evaluated: 5 },
+        registration: {
+          programHash: 'a'.repeat(64),
+          candidateIds: [],
+          dataFingerprint: null,
+          dataRange: { start: '2020-01-01', end: '2020-06-30', points: 120 },
+          priorTrials: 0,
+          cumulativeTrials: 5,
+        },
+      },
+      { ledgerPath },
+    );
+    recordAutoResearchRun(
+      { ...legacy, programName: 'other-stock', stockCode: '000001' },
+      { ledgerPath },
+    );
+    recordAutoResearchRun({ ...legacy, programName: 'factor-run', mode: 'factor' }, { ledgerPath });
+
+    const in2025 = { start: '2025-01-02', end: '2025-08-10' };
+    expect(
+      countPriorAutoResearchTrials(
+        { mode: 'strategy', stockCode: '600519', dataRange: in2025 },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: 3, degraded: false });
+    // 与 2020 年那段数据重叠 → 两条都计入
+    expect(
+      countPriorAutoResearchTrials(
+        {
+          mode: 'strategy',
+          stockCode: '600519',
+          dataRange: { start: '2020-03-01', end: '2020-09-30' },
+        },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: 8, degraded: false });
+    // 不知道本次数据区间 → 全部保守计入
+    expect(
+      countPriorAutoResearchTrials(
+        { mode: 'strategy', stockCode: '600519', dataRange: null },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: 8, degraded: false });
+    expect(
+      countPriorAutoResearchTrials(
+        { mode: 'strategy', stockCode: '000001', dataRange: null },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: 3, degraded: false });
+    // 因子模式是截面研究，不按标的区分
+    expect(
+      countPriorAutoResearchTrials(
+        { mode: 'factor', stockCode: '任意', dataRange: null },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: 3, degraded: false });
+  });
+
+  it('台账不可读时 fail-closed：计数 degraded、运行中止、不覆盖损坏文件', () => {
+    const ledgerPath = path.join(tmpDir, 'degraded.json');
+    fs.writeFileSync(ledgerPath, '{broken json', 'utf-8');
+    expect(
+      countPriorAutoResearchTrials(
+        { mode: 'strategy', stockCode: '600519', dataRange: null },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: 0, degraded: true });
+
+    const before = fs.readFileSync(ledgerPath, 'utf-8');
+    const input: AutoResearchRunInput = {
+      programName: 'x',
+      objective: 'sharpe',
+      mode: 'strategy',
+      stockCode: '600519',
+      budget: { maxIterations: 1, maxDurationMs: 1000 },
+      gates: { ...DEFAULT_RESEARCH_GATES },
+      incumbent: null,
+      iterations: [],
+      summary: {
+        totalCandidates: 1,
+        evaluated: 1,
+        kept: 0,
+        discarded: 1,
+        durationMs: 1,
+        stopReason: 'completed',
+      },
+      cscv: null,
+    };
+    // 拒绝写回：损坏文件可能仍可人工修复，不能被覆盖成只剩新记录
+    expect(recordAutoResearchRun(input, { ledgerPath })).toBeNull();
+    expect(fs.readFileSync(ledgerPath, 'utf-8')).toBe(before);
+
+    // 运行中止：不能把「读不出历史」当成「历史 0 次试验」
+    expect(() =>
+      runAutoResearch({
+        program: `# 损坏台账\nobjective: sharpe\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n`,
+        stockCode: '600519',
+        ohlcv: makeSyntheticOhlcv(120),
+        dryRun: true,
+        ledgerOptions: { ledgerPath },
+      }),
+    ).toThrow('台账不可读');
   });
 });

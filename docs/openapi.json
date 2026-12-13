@@ -242,6 +242,11 @@
       },
       "AutoResearchBudget": {
         "properties": {
+          "maxCumulativeTrials": {
+            "description": "累计试验预算：台账内同一标的、数据区间重叠的历史运行已评估次数 + 本次评估次数的上限；缺省不设上限，超出即以 budget_trials 停止",
+            "minimum": 1,
+            "type": "integer"
+          },
           "maxDurationMs": {
             "description": "最大执行时长（毫秒）",
             "maximum": 60000,
@@ -284,12 +289,23 @@
       },
       "AutoResearchGates": {
         "properties": {
+          "costStressBps": {
+            "description": "稳健性门禁：买卖单边各加计的成本基点数 ∈ (0, 500]（缺省 0 = 关闭）",
+            "maximum": 500,
+            "type": "number"
+          },
           "maxDrawdown": {
             "description": "最大回撤上限（百分比）",
             "type": "number"
           },
           "maxPbo": {
             "description": "CSCV PBO 过拟合概率上限 ∈ (0,1]",
+            "type": "number"
+          },
+          "minDelayRetention": {
+            "description": "稳健性门禁：成交再顺延一根 bar（T+2 开盘）后，相对基准的夏普超额保留率下限 ∈ [0,1]（缺省 0 = 关闭）",
+            "maximum": 1,
+            "minimum": 0,
             "type": "number"
           },
           "minDsr": {
@@ -304,9 +320,21 @@
             "description": "最小有效样本量",
             "type": "integer"
           },
+          "minSharpeExcess": {
+            "description": "跑赢基准的年化夏普超额下限，需严格大于（缺省 0 = 严格跑赢；负值 = 允许最多落后该幅度）",
+            "type": "number"
+          },
+          "minStressedSharpeExcess": {
+            "description": "成本压力下相对基准的年化夏普超额下限，需严格大于（缺省 0 = 加压后仍须跑赢基准）",
+            "type": "number"
+          },
           "minWalkForwardRatio": {
             "description": "Walk-Forward 样本外比率下限",
             "type": "number"
+          },
+          "requireBeatBenchmark": {
+            "description": "稳健性门禁：是否要求候选夏普跑赢买入持有基准（默认不要求；仅策略模式生效）",
+            "type": "boolean"
           },
           "requireCscvPass": {
             "description": "是否强制要求 CSCV 过拟合检验通过",
@@ -363,10 +391,22 @@
           "annualizedReturn": {
             "type": "number"
           },
+          "benchmarkSharpe": {
+            "description": "买入持有基准的年化夏普（仅策略模式内置评估器提供）",
+            "type": ["number", "null"]
+          },
           "calmarRatio": {
             "type": "number"
           },
           "cscvPbo": {
+            "type": ["number", "null"]
+          },
+          "delayRetention": {
+            "description": "延迟一日后的夏普超额保留率（下限 0）；原超额 ≤ 0 时无定义、记 null（门禁不适用，是否跑赢由 requireBeatBenchmark 判定）；未启用延迟门禁时为 null",
+            "type": ["number", "null"]
+          },
+          "delayedSharpe": {
+            "description": "成交再顺延一根 bar（T+2 开盘）后的年化夏普；未启用延迟门禁时为 null",
             "type": ["number", "null"]
           },
           "dsr": {
@@ -390,8 +430,16 @@
           "samples": {
             "type": "integer"
           },
+          "sharpeExcess": {
+            "description": "相对基准的年化夏普超额 = sharpeRatio − benchmarkSharpe",
+            "type": ["number", "null"]
+          },
           "sharpeRatio": {
             "type": "number"
+          },
+          "stressedSharpe": {
+            "description": "单边加计 costStressBps 后的年化夏普；未启用成本压力门禁时为 null",
+            "type": ["number", "null"]
           },
           "totalReturn": {
             "type": "number"
@@ -454,6 +502,10 @@
           },
           "reason": {
             "type": "string"
+          },
+          "trialsSoFar": {
+            "description": "截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N",
+            "type": "integer"
           }
         },
         "required": [
@@ -596,6 +648,65 @@
         "required": ["name", "objective", "mode", "budget", "gates", "hypotheses"],
         "type": "object"
       },
+      "AutoResearchRegistration": {
+        "properties": {
+          "candidateIds": {
+            "description": "计划声明的全部候选 id（含因预算截断而未评估者）",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cumulativeTrials": {
+            "description": "累计试验数 = priorTrials + 本次已评估数",
+            "type": "integer"
+          },
+          "dataFingerprint": {
+            "description": "输入数据的 SHA-256（策略模式 = OHLCV 序列；因子模式 = 截面观测或多标的面板）；无数据时为 null",
+            "type": ["string", "null"]
+          },
+          "dataRange": {
+            "oneOf": [
+              {
+                "properties": {
+                  "end": {
+                    "type": "string"
+                  },
+                  "points": {
+                    "description": "数据点数（策略模式 = K 线根数；因子模式 = 截面观测条数或面板 K 线总数）",
+                    "type": "integer"
+                  },
+                  "start": {
+                    "type": "string"
+                  }
+                },
+                "required": ["start", "end", "points"],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priorTrials": {
+            "description": "本次运行之前，台账内同一标的上已评估过的试验数（计入 DSR 的搜索次数 N）",
+            "type": "integer"
+          },
+          "programHash": {
+            "description": "解析后研究计划的 SHA-256：假设、参数、门禁、预算任一改动都会改变指纹",
+            "type": "string"
+          }
+        },
+        "required": [
+          "programHash",
+          "candidateIds",
+          "dataFingerprint",
+          "dataRange",
+          "priorTrials",
+          "cumulativeTrials"
+        ],
+        "type": "object"
+      },
       "AutoResearchRunRecord": {
         "properties": {
           "budget": {
@@ -647,6 +758,17 @@
           "programName": {
             "type": "string"
           },
+          "registration": {
+            "description": "预注册指纹与累计试验数（旧版台账的存量记录可能没有）",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchRegistration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stockCode": {
             "type": "string"
           },
@@ -665,7 +787,13 @@
                 "type": "integer"
               },
               "stopReason": {
-                "enum": ["completed", "budget_iterations", "budget_duration", "no_hypotheses"],
+                "enum": [
+                  "completed",
+                  "budget_iterations",
+                  "budget_duration",
+                  "budget_trials",
+                  "no_hypotheses"
+                ],
                 "type": "string"
               },
               "totalCandidates": {
@@ -746,6 +874,10 @@
           "program": {
             "$ref": "#/components/schemas/AutoResearchProgram"
           },
+          "registration": {
+            "$ref": "#/components/schemas/AutoResearchRegistration",
+            "description": "预注册指纹与累计试验数（与研究计划、输入数据一一对应）"
+          },
           "runId": {
             "type": "string"
           },
@@ -767,7 +899,13 @@
                 "type": "integer"
               },
               "stopReason": {
-                "enum": ["completed", "budget_iterations", "budget_duration", "no_hypotheses"],
+                "enum": [
+                  "completed",
+                  "budget_iterations",
+                  "budget_duration",
+                  "budget_trials",
+                  "no_hypotheses"
+                ],
                 "type": "string"
               },
               "totalCandidates": {
@@ -793,6 +931,7 @@
           "stockCode",
           "dryRun",
           "ledgerSaved",
+          "registration",
           "incumbent",
           "iterations",
           "summary",

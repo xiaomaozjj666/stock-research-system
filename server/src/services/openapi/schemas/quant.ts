@@ -1744,6 +1744,12 @@ export const quantSchemas = {
         maximum: 60000,
         description: '最大执行时长（毫秒）',
       },
+      maxCumulativeTrials: {
+        type: 'integer',
+        minimum: 1,
+        description:
+          '累计试验预算：台账内同一标的、数据区间重叠的历史运行已评估次数 + 本次评估次数的上限；缺省不设上限，超出即以 budget_trials 停止',
+      },
     },
     required: ['maxIterations', 'maxDurationMs'],
   },
@@ -1759,6 +1765,32 @@ export const quantSchemas = {
       minSamples: { type: 'integer', description: '最小有效样本量' },
       requireCscvPass: { type: 'boolean', description: '是否强制要求 CSCV 过拟合检验通过' },
       maxPbo: { type: 'number', description: 'CSCV PBO 过拟合概率上限 ∈ (0,1]' },
+      requireBeatBenchmark: {
+        type: 'boolean',
+        description: '稳健性门禁：是否要求候选夏普跑赢买入持有基准（默认不要求；仅策略模式生效）',
+      },
+      minSharpeExcess: {
+        type: 'number',
+        description:
+          '跑赢基准的年化夏普超额下限，需严格大于（缺省 0 = 严格跑赢；负值 = 允许最多落后该幅度）',
+      },
+      minDelayRetention: {
+        type: 'number',
+        minimum: 0,
+        maximum: 1,
+        description:
+          '稳健性门禁：成交再顺延一根 bar（T+2 开盘）后，相对基准的夏普超额保留率下限 ∈ [0,1]（缺省 0 = 关闭）',
+      },
+      costStressBps: {
+        type: 'number',
+        maximum: 500,
+        description: '稳健性门禁：买卖单边各加计的成本基点数 ∈ (0, 500]（缺省 0 = 关闭）',
+      },
+      minStressedSharpeExcess: {
+        type: 'number',
+        description:
+          '成本压力下相对基准的年化夏普超额下限，需严格大于（缺省 0 = 加压后仍须跑赢基准）',
+      },
     },
     required: [
       'minWalkForwardRatio',
@@ -1852,6 +1884,27 @@ export const quantSchemas = {
       cscvPbo: { type: ['number', 'null'] },
       samples: { type: 'integer' },
       tradeCount: { type: 'integer' },
+      benchmarkSharpe: {
+        type: ['number', 'null'],
+        description: '买入持有基准的年化夏普（仅策略模式内置评估器提供）',
+      },
+      sharpeExcess: {
+        type: ['number', 'null'],
+        description: '相对基准的年化夏普超额 = sharpeRatio − benchmarkSharpe',
+      },
+      delayedSharpe: {
+        type: ['number', 'null'],
+        description: '成交再顺延一根 bar（T+2 开盘）后的年化夏普；未启用延迟门禁时为 null',
+      },
+      delayRetention: {
+        type: ['number', 'null'],
+        description:
+          '延迟一日后的夏普超额保留率（下限 0）；原超额 ≤ 0 时无定义、记 null（门禁不适用，是否跑赢由 requireBeatBenchmark 判定）；未启用延迟门禁时为 null',
+      },
+      stressedSharpe: {
+        type: ['number', 'null'],
+        description: '单边加计 costStressBps 后的年化夏普；未启用成本压力门禁时为 null',
+      },
     },
     required: [
       'objectiveScore',
@@ -1884,6 +1937,10 @@ export const quantSchemas = {
       failedGates: { type: 'array', items: { type: 'string' } },
       reason: { type: 'string' },
       durationMs: { type: 'number' },
+      trialsSoFar: {
+        type: 'integer',
+        description: '截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N',
+      },
     },
     required: [
       'iteration',
@@ -1922,6 +1979,10 @@ export const quantSchemas = {
       stockCode: { type: 'string' },
       dryRun: { type: 'boolean' },
       ledgerSaved: { type: 'boolean' },
+      registration: {
+        $ref: '#/components/schemas/AutoResearchRegistration',
+        description: '预注册指纹与累计试验数（与研究计划、输入数据一一对应）',
+      },
       incumbent: {
         oneOf: [{ $ref: '#/components/schemas/AutoResearchIterationRecord' }, { type: 'null' }],
       },
@@ -1939,7 +2000,13 @@ export const quantSchemas = {
           durationMs: { type: 'number' },
           stopReason: {
             type: 'string',
-            enum: ['completed', 'budget_iterations', 'budget_duration', 'no_hypotheses'],
+            enum: [
+              'completed',
+              'budget_iterations',
+              'budget_duration',
+              'budget_trials',
+              'no_hypotheses',
+            ],
           },
         },
         required: ['totalCandidates', 'evaluated', 'kept', 'discarded', 'durationMs', 'stopReason'],
@@ -1957,11 +2024,67 @@ export const quantSchemas = {
       'stockCode',
       'dryRun',
       'ledgerSaved',
+      'registration',
       'incumbent',
       'iterations',
       'summary',
       'cscv',
       'markdownReport',
+    ],
+  },
+
+  /** 自主研究预注册信息：研究计划指纹 / 数据指纹与区间 / 声明候选 / 累计试验数 */
+  AutoResearchRegistration: {
+    type: 'object',
+    properties: {
+      programHash: {
+        type: 'string',
+        description: '解析后研究计划的 SHA-256：假设、参数、门禁、预算任一改动都会改变指纹',
+      },
+      candidateIds: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '计划声明的全部候选 id（含因预算截断而未评估者）',
+      },
+      dataFingerprint: {
+        type: ['string', 'null'],
+        description:
+          '输入数据的 SHA-256（策略模式 = OHLCV 序列；因子模式 = 截面观测或多标的面板）；无数据时为 null',
+      },
+      dataRange: {
+        oneOf: [
+          {
+            type: 'object',
+            properties: {
+              start: { type: 'string' },
+              end: { type: 'string' },
+              points: {
+                type: 'integer',
+                description:
+                  '数据点数（策略模式 = K 线根数；因子模式 = 截面观测条数或面板 K 线总数）',
+              },
+            },
+            required: ['start', 'end', 'points'],
+          },
+          { type: 'null' },
+        ],
+      },
+      priorTrials: {
+        type: 'integer',
+        description: '本次运行之前，台账内同一标的上已评估过的试验数（计入 DSR 的搜索次数 N）',
+      },
+      cumulativeTrials: {
+        type: 'integer',
+        description: '累计试验数 = priorTrials + 本次已评估数',
+      },
+    },
+    required: [
+      'programHash',
+      'candidateIds',
+      'dataFingerprint',
+      'dataRange',
+      'priorTrials',
+      'cumulativeTrials',
     ],
   },
 
@@ -1977,6 +2100,10 @@ export const quantSchemas = {
       stockCode: { type: 'string' },
       budget: { $ref: '#/components/schemas/AutoResearchBudget' },
       gates: { $ref: '#/components/schemas/AutoResearchGates' },
+      registration: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchRegistration' }, { type: 'null' }],
+        description: '预注册指纹与累计试验数（旧版台账的存量记录可能没有）',
+      },
       incumbent: {
         oneOf: [{ $ref: '#/components/schemas/AutoResearchIterationRecord' }, { type: 'null' }],
       },
@@ -1994,7 +2121,13 @@ export const quantSchemas = {
           durationMs: { type: 'number' },
           stopReason: {
             type: 'string',
-            enum: ['completed', 'budget_iterations', 'budget_duration', 'no_hypotheses'],
+            enum: [
+              'completed',
+              'budget_iterations',
+              'budget_duration',
+              'budget_trials',
+              'no_hypotheses',
+            ],
           },
         },
         required: ['totalCandidates', 'evaluated', 'kept', 'discarded', 'durationMs', 'stopReason'],

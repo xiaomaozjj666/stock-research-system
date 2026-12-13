@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { factorOverlayPostureAt, newsOverlayPostureAt, runBacktest } from '../backtestEngine.js';
+import {
+  factorOverlayPostureAt,
+  MAX_EXECUTION_DELAY_BARS,
+  newsKnownAtOpen,
+  newsOverlayPostureAt,
+  newsOverlayPostureAtOpen,
+  runBacktest,
+} from '../backtestEngine.js';
 import { A_SHARE_COST_MODEL, makeCostModel, marketImpactCost } from '../costModel.js';
-import type { FactorOverlay, OHLCVData, StrategyConfig } from '../types.js';
+import type { FactorOverlay, OHLCVData, StrategyConfig, Trade } from '../types.js';
 
 /** 构造前段走平、后段上行行情，使均线交叉策略在区间内产生金叉买入 */
 function uptrendSeries(n = 80, flat = 25, low = 100, high = 220): OHLCVData[] {
@@ -471,5 +478,289 @@ describe('runBacktest 组合 alpha 叠加层（与新闻 AND 语义）', () => {
     expect(r.tradeCount).toBe(0);
     expect(r.totalReturn).toBeCloseTo(0, 6);
     expect(combined.tradeCount).toBe(0);
+  });
+});
+
+// ============================================================
+// 执行延迟稳健性（engineOptions.executionDelayBars）
+// ============================================================
+
+describe('runBacktest 执行延迟选项 executionDelayBars', () => {
+  const osc = oscillatingSeries();
+  const dateIndex = (date: string): number => osc.findIndex((b) => b.date === date);
+
+  it('缺省与显式 0 完全等价（既有 T+1 口径不变）', () => {
+    const implicit = runBacktest(osc, maConfig());
+    const explicitZero = runBacktest(osc, maConfig(), undefined, { executionDelayBars: 0 });
+    expect(explicitZero).toEqual(implicit);
+    expect(implicit.trades.length).toBeGreaterThan(1);
+  });
+
+  it.each([1, 2])(
+    '延迟 %i 根：每笔成交顺延到原成交日之后的第 %i 根 bar，成交价取该 bar 开盘价',
+    (delay) => {
+      const base = runBacktest(osc, maConfig());
+      const delayed = runBacktest(osc, maConfig(), undefined, { executionDelayBars: delay });
+      expect(delayed.trades.length).toBeGreaterThan(0);
+      // 末尾信号因多等而无法成交 → 成交笔数只会减少，不会增加
+      expect(delayed.trades.length).toBeLessThanOrEqual(base.trades.length);
+      for (let i = 0; i < delayed.trades.length; i += 1) {
+        const d = delayed.trades[i];
+        const b = base.trades[i];
+        expect(d.type).toBe(b.type);
+        const execIdx = dateIndex(d.date);
+        expect(execIdx).toBe(dateIndex(b.date) + delay);
+        const slippage = d.type === 'buy' ? 1.001 : 0.999;
+        expect(d.price).toBeCloseTo(osc[execIdx].open * slippage, 2);
+      }
+      // A 股 T+1 可卖约束不因延迟放松：每笔卖出都严格晚于其前一笔买入
+      for (let i = 1; i < delayed.trades.length; i += 1) {
+        if (delayed.trades[i].type === 'sell') {
+          expect(delayed.trades[i].date > delayed.trades[i - 1].date).toBe(true);
+        }
+      }
+    },
+  );
+
+  it('延迟到期的信号遇停牌顺延到复牌后成交（不会在停牌 bar 撮合）', () => {
+    const delayed = runBacktest(osc, maConfig(), undefined, { executionDelayBars: 1 });
+    const dueIdx = dateIndex(delayed.trades[0].date);
+    // 把原定成交日与次日改成停牌：信号只能在复牌日成交
+    const suspended = osc.map((b, i) => ({
+      ...b,
+      volume: i === dueIdx || i === dueIdx + 1 ? 0 : b.volume,
+    }));
+    const r = runBacktest(suspended, maConfig(), undefined, { executionDelayBars: 1 });
+    expect(r.trades.length).toBeGreaterThan(0);
+    expect(r.trades[0].type).toBe('buy');
+    expect(r.trades[0].date).toBe(suspended[dueIdx + 2].date);
+  });
+
+  it('距数据末尾不足（延迟 + 1）根 bar 的信号无法成交', () => {
+    // 前 29 根平盘、第 30 根（index 28）跳涨后持平 → 金叉在 index 28：
+    // 延迟 0 在 index 29 开盘成交；延迟 1 需要第 31 根 bar，不存在 → 丢弃
+    const flatUp: OHLCVData[] = [];
+    const base = new Date('2025-01-01').getTime();
+    for (let i = 0; i < 30; i += 1) {
+      const price = i >= 28 ? 120 : 100;
+      flatUp.push({
+        date: new Date(base + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        open: price,
+        close: price,
+        high: price,
+        low: price - 1,
+        volume: 1_000_000,
+      });
+    }
+    expect(runBacktest(flatUp, maConfig()).tradeCount).toBe(1);
+    expect(runBacktest(flatUp, maConfig(), undefined, { executionDelayBars: 1 }).tradeCount).toBe(
+      0,
+    );
+  });
+
+  it('信号在等待期内连续重复触发时不重置到期时间：仍按「首个信号日 + 1 + 延迟」成交', () => {
+    // 前 30 根平盘于 100，随后跌到 92 并维持 10 根（均值回归的买入条件连续成立），再回到 100
+    const persistent: OHLCVData[] = [];
+    const base = new Date('2025-01-01').getTime();
+    for (let i = 0; i < 60; i += 1) {
+      const price = i >= 30 && i < 40 ? 92 : 100;
+      persistent.push({
+        date: new Date(base + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        open: price,
+        close: price,
+        high: price,
+        low: price - 1,
+        volume: 1_000_000,
+      });
+    }
+    const cfg: StrategyConfig = {
+      ...maConfig(),
+      type: 'mean_reversion',
+      params: { maPeriod: 20, buyDeviation: -3, sellDeviation: 3 },
+    };
+    const dates = (r: { trades: { type: string; date: string }[] }): string[] =>
+      r.trades.map((t) => `${t.type}@${t.date}`);
+    // 首个买入信号在 index 30（偏离均线 −7.6%），并在 31~39 持续触发
+    expect(dates(runBacktest(persistent, cfg))).toEqual([
+      `buy@${persistent[31].date}`,
+      `sell@${persistent[41].date}`,
+    ]);
+    // 若重复触发会重置延迟，买入会被推迟到条件不再成立的 index 41（价格已是 100 而非 92）
+    const delayed = runBacktest(persistent, cfg, undefined, { executionDelayBars: 1 });
+    expect(dates(delayed)).toEqual([`buy@${persistent[32].date}`, `sell@${persistent[42].date}`]);
+    expect(delayed.trades[0].price).toBeCloseTo(92 * 1.001, 2);
+  });
+
+  it.each([-1, 1.5, NaN, Infinity, MAX_EXECUTION_DELAY_BARS + 1])(
+    '非法延迟 %s 直接抛错（静默夹紧会让「跑过延迟检验」变成假象）',
+    (v) => {
+      expect(() => runBacktest(osc, maConfig(), undefined, { executionDelayBars: v })).toThrow(
+        'executionDelayBars',
+      );
+    },
+  );
+});
+
+// ============================================================
+// 新闻撮合口径：成交发生在开盘，只有开盘前已知的新闻才可参与
+// ============================================================
+
+describe('开盘前已知判定 newsKnownAtOpen', () => {
+  const barDate = '2025-06-02'; // 成交日
+
+  it('往日发布必然已知，未来发布不可知', () => {
+    expect(newsKnownAtOpen('2025-06-01', barDate)).toBe(true);
+    expect(newsKnownAtOpen('2025-06-01T23:59:59+08:00', barDate)).toBe(true);
+    expect(newsKnownAtOpen('2025-06-03', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-02T10:00:00+08:00', '2025-06-01')).toBe(false);
+  });
+
+  it('同日发布：仅带时刻且早于 09:30（北京时间）才已知；只到日期按未知处理', () => {
+    expect(newsKnownAtOpen('2025-06-02', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-02T08:00:00+08:00', barDate)).toBe(true);
+    expect(newsKnownAtOpen('2025-06-02 09:00:00', barDate)).toBe(true);
+    expect(newsKnownAtOpen('2025-06-02T9:29:59', barDate)).toBe(true);
+    expect(newsKnownAtOpen('2025-06-02T09:30:00+08:00', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-02T10:00:00+08:00', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-02T23:59:59+08:00', barDate)).toBe(false);
+  });
+
+  it('时区：无时区按北京时间，Z / 偏移量按绝对时刻换算', () => {
+    // 00:30Z = 北京时间 08:30 → 开盘前已知
+    expect(newsKnownAtOpen('2025-06-02T00:30:00Z', barDate)).toBe(true);
+    // 01:30Z = 北京时间 09:30 → 恰在开盘时点，不算「之前」
+    expect(newsKnownAtOpen('2025-06-02T01:30:00Z', barDate)).toBe(false);
+    // 14:30Z = 北京时间 22:30 → 盘后
+    expect(newsKnownAtOpen('2025-06-02T14:30:00.000Z', barDate)).toBe(false);
+    // 纽约 06-01 20:00 (-05:00) = 北京时间 06-02 09:00 → 开盘前已知
+    expect(newsKnownAtOpen('2025-06-01T20:00:00-05:00', barDate)).toBe(true);
+    // 纽约 06-01 21:00 (-05:00) = 北京时间 06-02 10:00 → 盘中
+    expect(newsKnownAtOpen('2025-06-01T21:00:00-05:00', barDate)).toBe(false);
+    // 偏移量写法 ±hhmm / ±hh 与 ±hh:mm 等价
+    expect(newsKnownAtOpen('2025-06-02T08:00:00+0800', barDate)).toBe(true);
+    expect(newsKnownAtOpen('2025-06-02T08:00:00+08', barDate)).toBe(true);
+  });
+
+  it('非法输入一律按未知处理（宁严勿漏）', () => {
+    expect(newsKnownAtOpen('', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-6-2', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-02T99:00:00', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-02T08:00:00+9900', barDate)).toBe(false);
+    expect(newsKnownAtOpen('2025-06-01', 'not-a-date')).toBe(false);
+  });
+});
+
+describe('newsOverlayPostureAtOpen 撮合口径（对照展示口径 newsOverlayPostureAt）', () => {
+  it('同日仅到日期的利空：展示口径当日已生效，撮合口径当日仍未知、次日起生效', () => {
+    const overlay = { polarity: -1, items: [{ publishedAt: '2025-06-02', polarity: -1 }] };
+    expect(newsOverlayPostureAt(overlay, '2025-06-02')).toBe(0);
+    expect(newsOverlayPostureAtOpen(overlay, '2025-06-02')).toBe(1);
+    expect(newsOverlayPostureAtOpen(overlay, '2025-06-03')).toBe(0);
+    expect(newsOverlayPostureAtOpen(overlay, '2025-06-01')).toBe(1);
+  });
+
+  it('同日盘前发布的利空：撮合口径当日开盘即生效；盘后发布的不生效', () => {
+    const preOpen = { polarity: -1, items: [{ publishedAt: '2025-06-02T08:00:00', polarity: -1 }] };
+    expect(newsOverlayPostureAtOpen(preOpen, '2025-06-02')).toBe(0);
+    const postClose = {
+      polarity: -1,
+      items: [{ publishedAt: '2025-06-02T18:00:00', polarity: -1 }],
+    };
+    expect(newsOverlayPostureAtOpen(postClose, '2025-06-02')).toBe(1);
+    expect(newsOverlayPostureAtOpen(postClose, '2025-06-03')).toBe(0);
+  });
+
+  it('盘前利好 + 盘后利空同日并存：开盘时只看得到利好 → 满仓', () => {
+    const mixed = {
+      polarity: 0,
+      items: [
+        { publishedAt: '2025-06-02T08:00:00', polarity: 1 },
+        { publishedAt: '2025-06-02T18:00:00', polarity: -1 },
+      ],
+    };
+    expect(newsOverlayPostureAtOpen(mixed, '2025-06-02')).toBe(1);
+    expect(newsOverlayPostureAtOpen(mixed, '2025-06-03')).toBeCloseTo(0.5, 10);
+  });
+
+  it('旧口径（无逐条时间线）与展示口径一致；无叠加层恒为 1', () => {
+    const legacy = { polarity: 0.6, since: '2025-06-01' };
+    expect(newsOverlayPostureAtOpen(legacy, '2025-05-31')).toBe(
+      newsOverlayPostureAt(legacy, '2025-05-31'),
+    );
+    expect(newsOverlayPostureAtOpen(legacy, '2025-06-01')).toBe(
+      newsOverlayPostureAt(legacy, '2025-06-01'),
+    );
+    expect(newsOverlayPostureAtOpen(undefined, '2025-06-01')).toBe(1);
+  });
+});
+
+describe('runBacktest 新闻撮合口径：同日盘中新闻不进当日开盘建仓', () => {
+  /** 多周期振荡行情：均线交叉反复触发，保证基线有多次建仓 */
+  function cyclicalSeries(n = 200): OHLCVData[] {
+    const out: OHLCVData[] = [];
+    const base = new Date('2025-01-01').getTime();
+    let prev = 100;
+    for (let i = 0; i < n; i += 1) {
+      const close = Number((100 + 25 * Math.sin((2 * Math.PI * i) / 40) + 0.02 * i).toFixed(2));
+      out.push({
+        date: new Date(base + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        open: prev,
+        close,
+        high: Math.max(prev, close) + 1,
+        low: Math.min(prev, close) - 1,
+        volume: 1_000_000,
+      });
+      prev = close;
+    }
+    return out;
+  }
+  const cyc = cyclicalSeries();
+  const baseline = runBacktest(cyc, maConfig());
+  const firstBuyDate = baseline.trades.find((t) => t.type === 'buy')!.date;
+  const bearishNews = (publishedAt: string): StrategyConfig => ({
+    ...maConfig(),
+    newsOverlay: { polarity: -1, items: [{ publishedAt, polarity: -1 }] },
+  });
+  /** 成交的经济字段（剔除成交备注：启用新闻叠加后备注会追加姿态标注，属既有审计行为） */
+  const economicsOf = (t: Trade) => ({
+    date: t.date,
+    type: t.type,
+    price: t.price,
+    shares: t.shares,
+    commission: t.commission,
+  });
+
+  it('前置条件：基线有多次建仓，且首个成交是买入', () => {
+    expect(baseline.trades.filter((t) => t.type === 'buy').length).toBeGreaterThanOrEqual(3);
+    expect(baseline.trades[0].type).toBe('buy');
+  });
+
+  it.each([
+    ['成交日盘中 14:00', '${d}T14:00:00+08:00'],
+    ['成交日收盘后 18:00', '${d}T18:00:00+08:00'],
+    ['成交日（仅到日期，无法判定盘前/盘中）', '${d}'],
+  ])('%s 发布的利空：不压制当日开盘建仓，只压制其后的建仓', (_label, tpl) => {
+    const publishedAt = tpl.replace('${d}', firstBuyDate);
+    const r = runBacktest(cyc, bearishNews(publishedAt));
+    // 当日开盘的那笔买入与基线经济字段一致（在开盘时点该新闻还不可知 → 姿态 100%）
+    expect(economicsOf(r.trades[0])).toEqual(economicsOf(baseline.trades[0]));
+    expect(r.trades[0].reason).toContain('新闻姿态100%');
+    // 其后的建仓全部被姿态 0 压制：只剩首笔买入与其后的卖出
+    expect(r.trades.filter((t) => t.type === 'buy').length).toBe(1);
+    expect(r.tradeCount).toBeLessThan(baseline.tradeCount);
+    // 展示口径不受影响：截至末日该利空已知 → 姿态 0
+    expect(r.newsPosture).toBeCloseTo(0, 6);
+  });
+
+  it('成交日盘前 08:00 发布的利空：当日开盘即不建仓', () => {
+    const r = runBacktest(cyc, bearishNews(`${firstBuyDate}T08:00:00+08:00`));
+    expect(r.tradeCount).toBe(0);
+    expect(r.trades.some((t) => t.date === firstBuyDate)).toBe(false);
+  });
+
+  it('成交日之前发布（前一日收盘后）的利空：当日开盘即不建仓（既有行为保持）', () => {
+    const prevDate = cyc[cyc.findIndex((b) => b.date === firstBuyDate) - 1].date;
+    const r = runBacktest(cyc, bearishNews(`${prevDate}T18:00:00+08:00`));
+    expect(r.tradeCount).toBe(0);
   });
 });

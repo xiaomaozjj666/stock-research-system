@@ -5,6 +5,7 @@ import type {
   OverfitAudit,
   OverfitWalkForwardSummary,
 } from '../types.js';
+import { hasUsableNewsTimeline } from '../backtestEngine.js';
 import type { WalkForwardReport } from '../walkForward.js';
 
 /** 可选的样本外与统计显著性审计输入（传入时附加 OOS/PSR 检项与 overfitAudit） */
@@ -83,6 +84,19 @@ export function backtestAuditor(
   if (!futureCheck.check.passed) {
     score -= futureCheck.penalty;
     issues.push(futureCheck.check.detail);
+  }
+
+  // --- 1b. 叠加层时间口径检查（仅当策略带常数姿态叠加层时出现，普通策略的检查项不变）---
+  // 两类叠加层把「今天的结论」投影回整段历史，属结构性前视：
+  //   - 旧口径 newsOverlay（无逐条时间线）：聚合极性常数自 since 起生效；
+  //   - factorOverlay：组合 alpha 是全周期方向性结论，姿态对每根 bar 为常数。
+  // 它们是明示的敏感性分析工具，可以保留；但审计必须把「含前视」说出来，
+  // 而不是让未来函数风险在默认检查下显示为 low。
+  const overlayCheck = checkOverlayTimeSemantics(strategy);
+  if (overlayCheck) {
+    checks.push(overlayCheck.check);
+    score -= overlayCheck.penalty;
+    issues.push(overlayCheck.check.detail);
   }
 
   // --- 2. 过拟合风险检查 ---
@@ -172,12 +186,14 @@ export function backtestAuditor(
 
   score = Math.max(0, score);
 
-  // 确定风险等级
-  const futureFunctionRisk = futureCheck.check.passed
+  // 确定风险等级（常数姿态叠加层至少把未来函数风险抬到 medium）
+  const futureFunctionRiskBase = futureCheck.check.passed
     ? 'low'
     : futureCheck.check.severity === 'critical'
       ? 'high'
       : 'medium';
+  const futureFunctionRisk =
+    overlayCheck && futureFunctionRiskBase === 'low' ? 'medium' : futureFunctionRiskBase;
   const survivorshipBias = survivorCheck.check.passed ? 'low' : 'medium';
 
   // 可靠性评估
@@ -243,6 +259,33 @@ function checkFutureFunction(backtest: BacktestResult, strategy: StrategyConfig)
       severity: (!tradesOrdered ? 'critical' : 'warning') as 'critical' | 'warning',
     },
     penalty: !tradesOrdered ? 20 : !paramsReasonable ? 15 : 0,
+  };
+}
+
+/**
+ * 常数姿态叠加层检查：策略带有把全周期结论投影回历史的叠加层时返回一条 warning 检查，
+ * 否则返回 null（不产生检查项）。带**可用**逐条时间线的 newsOverlay 由引擎按「开盘前已知」
+ * 逐 bar 取值（见 backtestEngine.newsOverlayPostureAtOpen），不属于此类；items 全部非法时
+ * 引擎会退回常数姿态，这里与引擎共用 hasUsableNewsTimeline 判定、同样按 legacy 告警。
+ */
+function checkOverlayTimeSemantics(strategy: StrategyConfig) {
+  const legacyNews = !!strategy.newsOverlay && !hasUsableNewsTimeline(strategy.newsOverlay);
+  const reasons: string[] = [];
+  if (legacyNews) {
+    reasons.push('newsOverlay 未提供逐条时间线（items），聚合极性以常数姿态自 since 起回填历史');
+  }
+  if (strategy.factorOverlay) {
+    reasons.push('factorOverlay 是全周期方向性结论，姿态对每根 bar 为常数');
+  }
+  if (reasons.length === 0) return null;
+  return {
+    check: {
+      name: '叠加层时间口径',
+      passed: false,
+      detail: `叠加层把全周期结论投影回历史，属结构性前视，仅可作敏感性参考：${reasons.join('；')}`,
+      severity: 'warning' as const,
+    },
+    penalty: 10,
   };
 }
 

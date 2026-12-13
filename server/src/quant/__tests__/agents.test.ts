@@ -133,6 +133,73 @@ describe('backtestAuditor', () => {
     expect(report.riskScore).toBe(85);
   });
 
+  it('叠加层时间口径：旧口径常数新闻姿态 → 追加 warning 检查，未来函数风险至少 medium', () => {
+    const report = backtestAuditor(
+      makeBacktest(),
+      makeStrategy({ newsOverlay: { polarity: 0.6, since: '2024-01-01' } }),
+    );
+    const check = report.checks.find((c) => c.name === '叠加层时间口径')!;
+    expect(check.passed).toBe(false);
+    expect(check.severity).toBe('warning');
+    expect(check.detail).toContain('newsOverlay 未提供逐条时间线');
+    expect(report.checks).toHaveLength(6);
+    expect(report.futureFunctionRisk).toBe('medium');
+    expect(report.riskScore).toBe(90);
+    expect(report.issues).toContain(check.detail);
+  });
+
+  it('叠加层时间口径：全周期因子姿态同样被标记；两类并存只记一条、只扣一次', () => {
+    const report = backtestAuditor(
+      makeBacktest(),
+      makeStrategy({
+        factorOverlay: { direction: 'up', alpha: 0.4 },
+        newsOverlay: { polarity: -0.5 },
+      }),
+    );
+    const checks = report.checks.filter((c) => c.name === '叠加层时间口径');
+    expect(checks).toHaveLength(1);
+    expect(checks[0].detail).toContain('factorOverlay 是全周期方向性结论');
+    expect(checks[0].detail).toContain('newsOverlay 未提供逐条时间线');
+    expect(report.futureFunctionRisk).toBe('medium');
+    expect(report.riskScore).toBe(90);
+  });
+
+  it('叠加层时间口径：带逐条时间线的新闻叠加不触发（引擎按开盘前已知逐 bar 取值）', () => {
+    const report = backtestAuditor(
+      makeBacktest(),
+      makeStrategy({
+        newsOverlay: {
+          polarity: -1,
+          items: [{ publishedAt: '2024-01-02T18:00:00+08:00', polarity: -1 }],
+        },
+      }),
+    );
+    expect(report.checks.some((c) => c.name === '叠加层时间口径')).toBe(false);
+    expect(report.checks).toHaveLength(5);
+    expect(report.futureFunctionRisk).toBe('low');
+  });
+
+  it('叠加层时间口径：items 全部非法（引擎会退回常数姿态）时同样告警', () => {
+    const report = backtestAuditor(
+      makeBacktest(),
+      makeStrategy({
+        newsOverlay: { polarity: -1, items: [{ publishedAt: 'bad-date', polarity: -1 }] },
+      }),
+    );
+    expect(report.checks.some((c) => c.name === '叠加层时间口径')).toBe(true);
+    expect(report.futureFunctionRisk).toBe('medium');
+  });
+
+  it('叠加层不会压低更重的未来函数风险：乱序交易叠加因子姿态仍为 high', () => {
+    const trades = [makeTrade('2024-01-10', 'buy', 100), makeTrade('2024-01-05', 'sell', 110)];
+    const report = backtestAuditor(
+      makeBacktest({ trades }),
+      makeStrategy({ factorOverlay: { direction: 'up', alpha: 0.4 } }),
+    );
+    expect(report.futureFunctionRisk).toBe('high');
+    expect(report.riskScore).toBe(70); // 乱序 -20 + 叠加层 -10
+  });
+
   it('过拟合：交易少且收益高 → critical + 扣25分 + high 风险', () => {
     const report = backtestAuditor(
       makeBacktest({ tradeCount: 3, annualizedReturn: 60 }),

@@ -30,9 +30,10 @@ export interface StrategyConfig {
    * 最新消息情绪叠加层（可选）：
    * - polarity ∈ [−1,1]，聚合极性（展示/旧口径用）；
    * - since（YYYY-MM-DD）：旧口径下姿态自该日起常数生效；
-   * - items（严格时序，推荐）：按条给出的 {发布日, 极性}。引擎对每个 bar 只使用
-   *   发布日 ≤ bar 日期的新闻、按时效半衰期衰减加权——无未来信息、无前视偏差；
-   *   items 存在时优先生效，缺失时退化为旧口径。
+   * - items（严格时序，推荐）：按条给出的 {发布日, 极性}，publishedAt 可为日期或带时刻的
+   *   ISO datetime。撮合按「开盘前已知」取值：往日发布的一律已知；同日发布的须带时刻且
+   *   早于 09:30（北京时间）才算已知，仅到日期的同日新闻自次一交易日起生效——无未来信息、
+   *   无前视偏差；items 存在时优先生效，缺失时退化为旧口径。
    */
   newsOverlay?: { polarity: number; since?: string; items?: NewsSentimentPoint[] };
   /**
