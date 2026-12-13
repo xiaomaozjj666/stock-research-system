@@ -352,7 +352,7 @@ objective: composite
     expect(r1.markdownReport).toContain('策略离线测试');
   });
 
-  it('显式 keep/discard 晋升逻辑：未达门禁淘汰、达标晋升、弱于现任淘汰', () => {
+  it('完整候选池终态复核：未达门禁淘汰，只有最终最优候选保留并晋升', () => {
     const md = `# 门禁与晋升决策测试
 objective: sharpe
 ## Budget
@@ -408,16 +408,17 @@ objective: sharpe
 
     expect(res.iterations[0].decision).toBe('discard');
     expect(res.iterations[0].failedGates[0]).toContain('最大回撤超限');
-    expect(res.iterations[1].decision).toBe('keep');
-    expect(res.iterations[1].promoted).toBe(true);
+    expect(res.iterations[1].decision).toBe('discard');
+    expect(res.iterations[1].promoted).toBe(false);
+    expect(res.iterations[1].failedGates).toEqual([]);
     expect(res.iterations[2].decision).toBe('discard');
     expect(res.iterations[2].failedGates).toEqual([]);
-    expect(res.iterations[2].reason).toContain('未超越现任最优');
+    expect(res.iterations[2].reason).toContain('未超越最终最优');
     expect(res.iterations[3].decision).toBe('keep');
     expect(res.iterations[3].promoted).toBe(true);
     expect(res.incumbent!.hypothesis.id).toBe('h_best');
-    expect(res.summary.kept).toBe(2);
-    expect(res.summary.discarded).toBe(2);
+    expect(res.summary.kept).toBe(1);
+    expect(res.summary.discarded).toBe(3);
   });
 
   it('严格执行 maxIterations 与 maxDurationMs 预算停止条件', () => {
@@ -855,7 +856,7 @@ describe('runAutoResearch — 预注册指纹、累计试验与稳健性指标',
     expect(r.iterations[0].decision).toBe('keep');
   });
 
-  it('DSR 的搜索次数随累计试验严格递增：同一轮内逐个下降，同台账重跑后逐项更低', () => {
+  it('DSR 在完整候选池终态统一使用最终搜索次数，同台账重跑后逐项更低', () => {
     const ledgerPath = path.join(tmpDir, 'dsr-cumulative.json');
     const ohlcv = steadyUptrend();
     const md = `# DSR 累计试验\nobjective: sharpe\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: b | type: ma_cross | params: shortPeriod=6, longPeriod=24\n- id: c | type: ma_cross | params: shortPeriod=8, longPeriod=30\n- id: d | type: ma_cross | params: shortPeriod=10, longPeriod=40\n`;
@@ -865,12 +866,10 @@ describe('runAutoResearch — 预注册指纹、累计试验与稳健性指标',
 
     const dsr1 = first.iterations.map((i) => i.metrics.dsr);
     const dsr2 = second.iterations.map((i) => i.metrics.dsr);
-    // 全程不成交 → 夏普为 0：N=1 时 DSR 恰为 0.5，之后随 N 增大严格下降
-    expect(dsr1[0]).toBeCloseTo(0.5, 4);
-    for (let k = 0; k + 1 < dsr1.length; k += 1) {
-      expect(dsr1[k]).toBeGreaterThan(dsr1[k + 1]);
-    }
-    // 同台账重跑：搜索次数从 5 起 → 每一项都低于首轮对应项；PSR 与 N 无关，保持不变
+    // 四个候选的夏普均为 0，终态统一按 N=4 复算；不得让先评估者占 N 较小的便宜。
+    expect(new Set(dsr1).size).toBe(1);
+    expect(dsr1[0]).toBeLessThan(0.5);
+    // 同台账重跑：终态 N 从 4 增至 8 → 每一项都低于首轮；PSR 与 N 无关，保持不变。
     for (let k = 0; k < dsr1.length; k += 1) {
       expect(dsr2[k]).toBeLessThan(dsr1[k]);
       expect(second.iterations[k].metrics.psr).toBe(first.iterations[k].metrics.psr);
@@ -1140,5 +1139,74 @@ describe('runAutoResearch — 预注册指纹、累计试验与稳健性指标',
         ledgerOptions: { ledgerPath },
       }),
     ).toThrow('台账不可读');
+  });
+
+  it('终态 DSR 使用完整候选池搜索次数：先评估的候选不能靠前缀 N 提前通过', () => {
+    const res = runAutoResearch({
+      program: `# 终态 DSR 复核\nobjective: sharpe\n## Gates\n- minWalkForwardRatio: 0\n- maxDrawdown: 50\n- minDsr: 0.4\n- minSamples: 4\n- requireCscvPass: false\n## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: b | type: ma_cross | params: shortPeriod=6, longPeriod=24\n- id: c | type: ma_cross | params: shortPeriod=8, longPeriod=30\n`,
+      dryRun: true,
+      evaluator: () => ({
+        metrics: {
+          sharpeRatio: 0,
+          calmarRatio: 0,
+          icIr: null,
+          icMean: null,
+          walkForwardRatio: 1,
+          walkForwardFolds: 2,
+          maxDrawdown: 0,
+          annualizedReturn: 0,
+          totalReturn: 0,
+          psr: 0.5,
+          dsr: 0.99,
+          samples: 8,
+          tradeCount: 0,
+        },
+        dailyReturnSeries: [0.01, -0.01, 0.01, -0.01, 0.01, -0.01, 0.01, -0.01],
+      }),
+    });
+
+    expect(res.summary.evaluated).toBe(3);
+    expect(new Set(res.iterations.map((it) => it.metrics.dsr)).size).toBe(1);
+    expect(res.iterations[0].metrics.dsr).toBeLessThan(0.4);
+    expect(res.incumbent).toBeNull();
+    for (const it of res.iterations) {
+      expect(it.decision).toBe('discard');
+      expect(it.failedGates).toEqual([expect.stringContaining('DSR 未达标')]);
+    }
+  });
+
+  it('终态 CSCV 对全部候选复算同一最终 PBO，不保留逐轮前缀结果', () => {
+    const res = runAutoResearch({
+      program: `# 终态 CSCV 复核\nobjective: sharpe\n## Gates\n- minWalkForwardRatio: 0\n- maxDrawdown: 50\n- minDsr: 0\n- minSamples: 4\n- requireCscvPass: true\n- maxPbo: 0.5\n## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n- id: b | type: ma_cross | params: shortPeriod=6, longPeriod=24\n- id: c | type: ma_cross | params: shortPeriod=8, longPeriod=30\n`,
+      dryRun: true,
+      evaluator: () => ({
+        metrics: {
+          sharpeRatio: 1,
+          calmarRatio: 1,
+          icIr: null,
+          icMean: null,
+          walkForwardRatio: 1,
+          walkForwardFolds: 2,
+          maxDrawdown: 0,
+          annualizedReturn: 10,
+          totalReturn: 10,
+          psr: 0.9,
+          dsr: 0.9,
+          samples: 8,
+          tradeCount: 0,
+        },
+        dailyReturnSeries: [0.01, -0.01, 0.02, 0, -0.02, 0.01, 0.01, -0.01],
+      }),
+    });
+
+    expect(res.cscv).not.toBeNull();
+    expect(res.cscv!.numStrategies).toBe(3);
+    expect(res.cscv!.pbo).toBeGreaterThan(0.5);
+    expect(res.incumbent).toBeNull();
+    for (const it of res.iterations) {
+      expect(it.metrics.cscvPbo).toBe(res.cscv!.pbo);
+      expect(it.decision).toBe('discard');
+      expect(it.failedGates).toEqual([expect.stringContaining('CSCV 过拟合概率超限')]);
+    }
   });
 });

@@ -65,7 +65,11 @@ function countE2ECases(): number {
     const all = matches ? matches.length : 0;
     // describe 块本身不是用例：形如 test.describe( / test.describe.serial(
     const describeCount = (src.match(/^\s*(?:it|test)\.describe(?:\.\w+)*\(/gm) ?? []).length;
-    total += all - describeCount;
+    // 生命周期钩子同样不是用例：test.beforeEach( / test.afterAll( 等（此前被误计入总数）
+    const hookCount = (
+      src.match(/^\s*(?:it|test)\.(?:beforeEach|afterEach|beforeAll|afterAll)\(/gm) ?? []
+    ).length;
+    total += all - describeCount - hookCount;
   }
   return total;
 }

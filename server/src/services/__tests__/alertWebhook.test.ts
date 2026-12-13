@@ -2,6 +2,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { pushAlerts } from '../alertWebhook.js';
 import type { WatchlistAlertsSnapshot } from '../watchlistService.js';
 import logger from '../../utils/logger.js';
+import { assertPublicHttpUrl } from '../../utils/ssrfGuard.js';
+
+// SSRF guard 的真实判定由 utils/__tests__/ssrfGuard.test.ts 独立覆盖；
+// 本文件聚焦推送链路，默认放行，避免 DNS 解析影响既有的假计时器/URL 断言。
+vi.mock('../../utils/ssrfGuard.js', () => ({ assertPublicHttpUrl: vi.fn(async () => {}) }));
+const ssrfGuardMock = vi.mocked(assertPublicHttpUrl);
 
 /**
  * 异动预警 Webhook 推送（不依赖公网）
@@ -38,6 +44,8 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
   vi.stubGlobal('fetch', fetchMock);
+  ssrfGuardMock.mockReset();
+  ssrfGuardMock.mockResolvedValue(undefined);
   process.env.ALERT_WEBHOOK_URL = 'https://example.com/hook';
   delete process.env.ALERT_WEBHOOK_TIMEOUT_MS;
 });
@@ -195,5 +203,35 @@ describe('pushAlerts 最佳努力：失败不抛给调用方', () => {
     for (const call of warnSpy.mock.calls) {
       expect(String(call[0])).toContain('不是合法的 http/https URL');
     }
+  });
+});
+describe('pushAlerts SSRF 防线接线', () => {
+  it('guard 拒绝时：不发起 fetch，仅告警一次', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    ssrfGuardMock.mockRejectedValue(new Error('webhook 目标为私网/保留地址，已按 SSRF 防线拒绝'));
+
+    await expect(pushAlerts(snapshot(), { source: 'monitor' })).resolves.toBeUndefined();
+
+    expect(ssrfGuardMock).toHaveBeenCalledWith('https://example.com/hook');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith('[alertWebhook] 推送被 SSRF 防线拦截', {
+      source: 'monitor',
+    });
+  });
+
+  it('ALERT_WEBHOOK_ALLOW_PRIVATE=1 时跳过 guard（内网网关显式放行）', async () => {
+    process.env.ALERT_WEBHOOK_ALLOW_PRIVATE = '1';
+    try {
+      await pushAlerts(snapshot(), { source: 'monitor' });
+      expect(ssrfGuardMock).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.ALERT_WEBHOOK_ALLOW_PRIVATE;
+    }
+  });
+
+  it('fetch 使用 redirect: manual（不跟随重定向到内网）', async () => {
+    await pushAlerts(snapshot(), { source: 'monitor' });
+    expect(fetchMock.mock.calls[0][1].redirect).toBe('manual');
   });
 });

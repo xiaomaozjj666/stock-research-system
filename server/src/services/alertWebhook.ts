@@ -38,6 +38,7 @@ import {
 } from './settings.js';
 import logger from '../utils/logger.js';
 import { withAbortableTimeout } from '../utils/timeout.js';
+import { assertPublicHttpUrl } from '../utils/ssrfGuard.js';
 
 export type AlertWebhookSource = 'monitor' | 'autonomous' | 'settings';
 
@@ -127,6 +128,20 @@ async function postWebhook(
   context: { source: AlertWebhookSource; alertCount: number },
 ): Promise<WebhookPushResult> {
   try {
+    // SSRF 防线：URL 可被设置页持久化并在无人值守巡检中反复请求，默认只放行公网
+    // 地址（含 DNS 解析判定）。自建内网网关确有需要时设 ALERT_WEBHOOK_ALLOW_PRIVATE=1
+    // 显式放行；日志不打印 URL（key/token 等同凭据）。
+    if (process.env.ALERT_WEBHOOK_ALLOW_PRIVATE !== '1') {
+      try {
+        await assertPublicHttpUrl(config.url);
+      } catch (err) {
+        warnSafely('[alertWebhook] 推送被 SSRF 防线拦截', { source: context.source });
+        return {
+          ok: false,
+          reason: `SSRF 防线拒绝：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
     const response = await withAbortableTimeout(
       (signal) =>
         fetch(config.url, {
@@ -134,6 +149,8 @@ async function postWebhook(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
           signal,
+          // 不跟随重定向：重定向目标可能指向内网，3xx 按推送失败处理（非 2xx 路径）
+          redirect: 'manual',
         }),
       config.timeoutMs,
       // 超时不仅让这里提前失败，还会 abort 掉底层连接（withAbortableTimeout 的语义）

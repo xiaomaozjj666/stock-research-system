@@ -92,7 +92,24 @@ function isFullyAllowListed(name, vulns, visiting) {
 
 function main() {
   const report = runAudit();
-  const vulns = report.vulnerabilities ?? {};
+  // fail-closed：报告结构异常（registry 错误响应被解析成 JSON、旧版 npm 输出缺字段等）
+  // 不得被解释为「零漏洞」。正常 npm audit 输出一定含 vulnerabilities 与 metadata 对象。
+  if (
+    !report ||
+    typeof report !== 'object' ||
+    Array.isArray(report) ||
+    !report.vulnerabilities ||
+    typeof report.vulnerabilities !== 'object' ||
+    Array.isArray(report.vulnerabilities) ||
+    !report.metadata ||
+    typeof report.metadata !== 'object'
+  ) {
+    console.error(
+      '[check-audit] npm audit 返回结构异常（缺 vulnerabilities/metadata），按门禁失败处理而非静默放行',
+    );
+    process.exit(1);
+  }
+  const vulns = report.vulnerabilities;
   // 门禁口径与原 npm audit --audit-level=high 一致：只拦 high/critical；
   // moderate/low 不参与拦截（也不打印），避免比既有契约更严格而误红。
   const names = Object.keys(vulns).filter((name) => BLOCKING_SEVERITIES.has(vulns[name]?.severity));

@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+// 与服务端请求日志同一脱敏口径：SSE token、聊天原文等 query 值不得进开发代理日志
+import { sanitizeUrlForLog } from '../server/src/utils/logSanitize';
 
 // React 运行时单独成块。react-is 显式列出：它以前是被 `id.includes('react')`
 // 顺带捞进来的，保留在清单里才能保持原有分块形状不变。
@@ -54,7 +56,7 @@ export default defineConfig({
               code === 'ECONNREFUSED'
                 ? `无法连接后端服务（${API_PROXY_TARGET}），请确认服务已启动`
                 : `代理请求失败：${err.message}`;
-            console.error(`[vite-proxy] ${req.method} ${req.url} -> ${msg}`);
+            console.error(`[vite-proxy] ${req.method} ${sanitizeUrlForLog(req.url)} -> ${msg}`);
             if ('writeHead' in res && !res.headersSent) {
               res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
               // 只回机器码，用户可见文案统一由前端 BACKEND_UNREACHABLE_MESSAGE 渲染：

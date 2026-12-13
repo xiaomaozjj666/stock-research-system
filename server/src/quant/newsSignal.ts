@@ -159,7 +159,7 @@ export interface NewsSignal {
    * 供回测 newsOverlay.items 使用——引擎对各 bar 只用发布日 ≤ bar 的条目，
    * 消除"聚合常数叠加"的前视偏差。空输入/无有效日期时不产出（字段缺省）。
    */
-  timeline?: Array<{ publishedAt: string; polarity: number }>;
+  timeline?: Array<{ publishedAt: string; polarity: number; weight?: number }>;
 }
 
 /**
@@ -279,11 +279,24 @@ export function aggregateNewsSentiment(items: NewsItem[], opts: AggregateOptions
   // 按时效升序排序（最新在前）
   const sorted = [...scored].sort((a, b) => a.age - b.age).map((s) => s.item);
 
-  // 分段情绪时间线：仅保留可解析出 YYYY-MM-DD 发布日的条目（供引擎做严格时序叠加）
+  // 分段情绪时间线：仅保留可解析出 YYYY-MM-DD 发布日的条目（供引擎做严格时序叠加）。
+  // weight 透传条目权重（渠道/互动等相对权重）：引擎按同一时间线加权，与聚合 polarity 口径一致；
+  // 缺省/非法权重归一为 1，旧数据行为不变。
   const timeline = scored
-    .map((s) => ({ publishedAt: s.item.publishedAt, polarity: s.p }))
+    .map((s) => ({
+      publishedAt: s.item.publishedAt,
+      polarity: s.p,
+      weight:
+        typeof s.item.weight === 'number' && Number.isFinite(s.item.weight) && s.item.weight > 0
+          ? s.item.weight
+          : 1,
+    }))
     .filter((pt) => /^\d{4}-\d{2}-\d{2}/.test(String(pt.publishedAt)))
-    .map((pt) => ({ publishedAt: String(pt.publishedAt).slice(0, 10), polarity: pt.polarity }));
+    .map((pt) => ({
+      publishedAt: String(pt.publishedAt).slice(0, 10),
+      polarity: pt.polarity,
+      weight: pt.weight,
+    }));
   const timelineField = timeline.length > 0 ? { timeline } : {};
 
   return {

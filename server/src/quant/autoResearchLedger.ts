@@ -327,33 +327,50 @@ function readStore(opts: AutoResearchLedgerOptions = {}): StoreReadResult {
   }
 }
 
-function atomicWriteFile(filePath: string, content: string): boolean {
-  const tmp = `${filePath}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(tmp, content, 'utf-8');
-    fs.renameSync(tmp, filePath);
-    return true;
-  } catch {
-    try {
-      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-    } catch {
-      /* 尽力清理临时文件 */
-    }
-    return false;
-  }
-}
-
 function writeStore(store: LedgerStore, opts: AutoResearchLedgerOptions = {}): boolean {
   const { jsonPath, markdownPath } = resolveAutoResearchLedgerPaths(opts);
-  const okJson = atomicWriteFile(jsonPath, JSON.stringify(store, null, 2));
-  if (!okJson) {
+  const jsonTmp = `${jsonPath}.tmp`;
+  const mdTmp = `${markdownPath}.tmp`;
+  const cleanupTmps = () => {
+    for (const tmp of [jsonTmp, mdTmp]) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        /* 尽力清理临时文件 */
+      }
+    }
+  };
+  // 两阶段提交：先写齐两个 tmp，再依次 rename；Markdown 先落位、JSON 最后落位，
+  // 任何一步失败都回滚到「双文件均为旧内容」，杜绝 JSON 新 / Markdown 旧的半提交。
+  try {
+    fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
+    fs.mkdirSync(path.dirname(markdownPath), { recursive: true });
+    fs.writeFileSync(jsonTmp, JSON.stringify(store, null, 2), 'utf-8');
+    fs.writeFileSync(mdTmp, renderAutoResearchLedgerMarkdown(store.items), 'utf-8');
+  } catch {
+    cleanupTmps();
     storeCache = null;
     return false;
   }
-  const md = renderAutoResearchLedgerMarkdown(store.items);
-  const okMd = atomicWriteFile(markdownPath, md);
-  if (!okMd) {
+  const prevMd = fs.existsSync(markdownPath) ? fs.readFileSync(markdownPath, 'utf-8') : null;
+  try {
+    fs.renameSync(mdTmp, markdownPath);
+  } catch {
+    cleanupTmps();
+    storeCache = null;
+    return false;
+  }
+  try {
+    fs.renameSync(jsonTmp, jsonPath);
+  } catch {
+    // JSON 落位失败：把已落位的 Markdown 回滚到写入前内容（原先不存在则删除）
+    try {
+      if (prevMd === null) fs.unlinkSync(markdownPath);
+      else fs.writeFileSync(markdownPath, prevMd, 'utf-8');
+    } catch {
+      /* 回滚也失败时保留现场，交由人工核对 */
+    }
+    cleanupTmps();
     storeCache = null;
     return false;
   }

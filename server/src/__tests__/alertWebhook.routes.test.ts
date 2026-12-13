@@ -54,6 +54,9 @@ vi.mock('../services/watchlistBacktest.js', () => ({
   })),
 }));
 
+// SSRF guard 的真实判定由 utils/__tests__/ssrfGuard.test.ts 覆盖；本文件聚焦路由接线
+vi.mock('../utils/ssrfGuard.js', () => ({ assertPublicHttpUrl: vi.fn(async () => {}) }));
+
 import { app } from '../index.js';
 
 const fetchMock = vi.fn();
@@ -206,7 +209,8 @@ describe('自治循环 onAlert 推送接线', () => {
     schedulerMocks.onRun!(alerts, report); // 真实调度顺序：先 onRun 落盘，再 onAlert 推送
     schedulerMocks.onAlert!(alerts, report);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // SSRF guard 是异步校验：fire-and-forget 推送的 fetch 调用顺延一个微任务节拍
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), { timeout: 2000 });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://example.com/hook');
     expect(JSON.parse(init.body)).toEqual({

@@ -325,8 +325,17 @@ export function ingestChannelRecords(
     }
     const publishedAt = typeof rec.publishedAt === 'string' ? rec.publishedAt.trim() : '';
     const publishedMs = Date.parse(publishedAt);
-    if (!publishedAt || !Number.isFinite(publishedMs)) {
-      rejectedItems.push({ index: i, reason: 'publishedAt 缺失或不是有效日期时间' });
+    // 严格 ISO 8601（YYYY-MM-DD 开头）：其它可解析格式（如 12/01/2024）会被时间线
+    // 过滤器剔除，overlay 静默退回「聚合常数自 since 叠加」的前视口径，必须拒绝。
+    if (
+      !publishedAt ||
+      !/^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(publishedAt) ||
+      !Number.isFinite(publishedMs)
+    ) {
+      rejectedItems.push({
+        index: i,
+        reason: 'publishedAt 缺失或格式无效（需 ISO 8601，如 2026-01-01T08:00:00Z）',
+      });
       continue;
     }
 

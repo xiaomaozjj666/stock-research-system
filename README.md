@@ -219,7 +219,7 @@ server/          Express API 服务
 **技术栈**
 
 - Monorepo（npm workspaces）：`server/`（Express 5 + TypeScript）+ `client/`（React 19 + Vite 8 + ECharts 6）
-- 测试：Vitest（服务 / 量化 / 研究 Agent / 前端组件，4109 用例 / 303 个测试文件，行覆盖 94.83% / statements 92.80% / functions 94.64% / branches 84.47%）+ Playwright（E2E 26 用例）+ GitHub Actions CI（质量门禁 + 覆盖率阈值 + 体积预算 + E2E）
+- 测试：Vitest（服务 / 量化 / 研究 Agent / 前端组件，4151 用例 / 305 个测试文件，行覆盖 94.83% / statements 92.80% / functions 94.64% / branches 84.47%）+ Playwright（E2E 25 用例）+ GitHub Actions CI（质量门禁 + 覆盖率阈值 + 体积预算 + E2E）
 
 ## 快速开始
 
@@ -384,8 +384,8 @@ npm run mcp:serve     # stdio JSON-RPC 2.0
 ## 测试与质量
 
 ```bash
-npm test              # Vitest 全量单测（4109 用例 / 303 个测试文件：服务 / 量化 / 研究 Agent / 前端组件）
-npm run test:e2e      # Playwright 端到端（26 用例，真实浏览器 + 隔离数据）
+npm test              # Vitest 全量单测（4151 用例 / 305 个测试文件：服务 / 量化 / 研究 Agent / 前端组件）
+npm run test:e2e      # Playwright 端到端（25 用例，真实浏览器 + 隔离数据）
 npm run lint          # 代码检查：ESLint（JS/风格，忽略 *.ts/*.tsx）+ oxlint（server/src、client/src、e2e）
 npm run format:check  # Prettier 格式检查
 npm run typecheck     # 双端类型检查（与 CI 一致）

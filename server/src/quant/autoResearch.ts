@@ -131,6 +131,37 @@ export type HypothesisEvaluator = (ctx: {
   stockCode: string;
 }) => CustomEvaluationOutput;
 
+/** 终态复算 DSR 所需的未舍入统计输入；N 必须取完整候选池评估完毕后的累计试验数。 */
+interface DsrInput {
+  sharpe: number;
+  samples: number;
+  skew: number;
+  kurt: number;
+}
+
+interface PendingEvaluation {
+  hypothesis: ResearchHypothesis;
+  rawMetrics: Omit<AutoResearchIterationMetrics, 'objectiveScore' | 'cscvPbo'>;
+  dailySeries: number[];
+  overrideCscvPbo: number | null | undefined;
+  dsrInput: DsrInput | null;
+  durationMs: number;
+  trialsSoFar: number;
+}
+
+function customDsrInput(dailySeries: number[]): DsrInput | null {
+  if (dailySeries.length < 2) return null;
+  const mean = dailySeries.reduce((sum, value) => sum + value, 0) / dailySeries.length;
+  const variance =
+    dailySeries.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (dailySeries.length - 1);
+  return {
+    sharpe: variance > 1e-24 ? mean / Math.sqrt(variance) : 0,
+    samples: dailySeries.length,
+    skew: skewness(dailySeries),
+    kurt: excessKurtosis(dailySeries),
+  };
+}
+
 export interface AutoResearchRunInputParams {
   /** 声明式 program.md 原文，或已解析的 ResearchProgram 对象 */
   program?: string | ResearchProgram;
@@ -1113,6 +1144,7 @@ function evaluateStrategyHypothesis(
   metrics: Omit<AutoResearchIterationMetrics, 'objectiveScore' | 'cscvPbo'>;
   dailyReturnSeries: number[];
   benchmarkReturnSeries: number[];
+  dsrInput: DsrInput;
 } {
   const strategy: StrategyConfig = {
     name: hypothesis.label,
@@ -1170,6 +1202,7 @@ function evaluateStrategyHypothesis(
     },
     dailyReturnSeries: retSeries,
     benchmarkReturnSeries: benchSeries,
+    dsrInput: { sharpe: srDaily, samples, skew, kurt },
   };
 }
 
@@ -1281,6 +1314,7 @@ function evaluateFactorHypothesis(
   metrics: Omit<AutoResearchIterationMetrics, 'objectiveScore' | 'cscvPbo'>;
   dailyReturnSeries: number[];
   benchmarkReturnSeries: number[];
+  dsrInput: DsrInput;
 } {
   const horizon = Math.max(1, Math.floor(hypothesis.params?.horizon ?? 5));
   const quantiles = Math.max(2, Math.min(10, Math.floor(hypothesis.params?.quantiles ?? 5)));
@@ -1309,44 +1343,68 @@ function evaluateFactorHypothesis(
     throw new Error(`因子假设 ${hypothesis.id} 未产出有效持有期报告`);
   }
 
-  // 计算多空因子组合净值曲线，推导出 Sharpe / Calmar / MaxDD / PSR / DSR 与 CSCV 收益列
+  // N 日远期收益在相邻日期共享持仓区间，不能当作独立日收益逐日复利。
+  // 按日期索引每次前进 N 个持有期，构造非重叠收益；PSR/DSR/CSCV 与净值均使用同一序列。
   const cleanedObs = sourceObs
     .filter((o) => Number.isFinite(o.value) && Number.isFinite(o.returns[periodReport.period]))
     .map((o) => ({ ...o, adjusted: o.value }));
-  const lsPoints = factorReturns(cleanedObs, { period: periodReport.period, demeaned: true });
-  const equityCurve = lsPoints.map((pt) => ({
-    date: pt.date,
-    value: Math.max(1e-6, pt.cumulative * 100),
-  }));
-  const retSeries = lsPoints.map((pt) => pt.ret);
+  const holdingPeriod = periodReport.period;
+  const dateIndex = new Map(
+    Array.from(new Set(cleanedObs.map((o) => o.date)))
+      .sort()
+      .map((date, index) => [date, index] as const),
+  );
+  const sortedPoints = factorReturns(cleanedObs, { period: holdingPeriod, demeaned: true }).sort(
+    (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0),
+  );
+  const nonOverlapping: typeof sortedPoints = [];
+  let nextStartIndex = 0;
+  for (const point of sortedPoints) {
+    const startIndex = dateIndex.get(point.date);
+    if (startIndex === undefined || startIndex < nextStartIndex) continue;
+    nonOverlapping.push(point);
+    nextStartIndex = startIndex + holdingPeriod;
+  }
+
+  const retSeries = nonOverlapping.map((pt) => pt.ret);
+  const equityCurve: { date: string; value: number }[] = [];
+  let cumulative = 1;
+  if (nonOverlapping.length > 0) {
+    equityCurve.push({ date: nonOverlapping[0].date, value: 100 });
+    for (const point of nonOverlapping) {
+      cumulative = Math.max(1e-6, cumulative * (1 + point.ret));
+      const startIndex = dateIndex.get(point.date) ?? 0;
+      const dates = Array.from(dateIndex.keys());
+      equityCurve.push({
+        date: dates[startIndex + holdingPeriod] ?? point.date,
+        value: cumulative * 100,
+      });
+    }
+  }
+
   const n = retSeries.length;
   const meanRet = n > 0 ? retSeries.reduce((s, r) => s + r, 0) / n : 0;
   const stdRet =
     n >= 2 ? Math.sqrt(retSeries.reduce((s, r) => s + (r - meanRet) ** 2, 0) / (n - 1)) : 0;
-  const sharpeDaily = stdRet > 1e-12 ? meanRet / stdRet : 0;
-  const sharpeAnnual = sharpeDaily * Math.sqrt(252);
+  const sharpePerPeriod = stdRet > 1e-12 ? meanRet / stdRet : 0;
+  const periodsPerYear = 252 / holdingPeriod;
+  const sharpeAnnual = sharpePerPeriod * Math.sqrt(periodsPerYear);
 
   const tearsheet = computeBacktestTearsheet(equityCurve);
   const maxDrawdown =
     tearsheet.underwater.length > 0
       ? Math.max(0, ...tearsheet.underwater.map((u) => -u.drawdownPct))
       : 0;
-  const totalReturn =
-    equityCurve.length >= 2
-      ? ((equityCurve[equityCurve.length - 1].value - equityCurve[0].value) /
-          equityCurve[0].value) *
-        100
-      : 0;
-  const years = Math.max(1 / 252, equityCurve.length / 252);
-  const endRatio =
-    equityCurve.length >= 2 ? equityCurve[equityCurve.length - 1].value / equityCurve[0].value : 1;
-  const annualizedReturn = endRatio > 0 ? (Math.pow(endRatio, 1 / years) - 1) * 100 : 0;
+  const totalReturn = (cumulative - 1) * 100;
+  const years = Math.max(holdingPeriod / 252, (n * holdingPeriod) / 252);
+  const annualizedReturn = n > 0 ? (Math.pow(cumulative, 1 / years) - 1) * 100 : 0;
+  const calmar = maxDrawdown > 1e-12 ? annualizedReturn / maxDrawdown : 0;
 
   const skew = skewness(retSeries);
   const kurt = excessKurtosis(retSeries);
-  const psr = n >= 2 ? probabilisticSharpeRatio(sharpeDaily, n, skew, kurt) : 0;
+  const psr = n >= 2 ? probabilisticSharpeRatio(sharpePerPeriod, n, skew, kurt) : 0;
   const dsr =
-    n >= 2 ? deflatedSharpeRatio(sharpeDaily, Math.max(1, trialsSoFar), n, skew, kurt) : 0;
+    n >= 2 ? deflatedSharpeRatio(sharpePerPeriod, Math.max(1, trialsSoFar), n, skew, kurt) : 0;
 
   // Walk-Forward 样本外保持率：OOS/IS IC 比值（要求方向一致且 IS IC 非零）
   const { isMeanIc, oosMeanIc, signAgree, oosN } = periodReport.oos;
@@ -1355,7 +1413,7 @@ function evaluateFactorHypothesis(
   return {
     metrics: {
       sharpeRatio: round4(sharpeAnnual),
-      calmarRatio: round4(tearsheet.ratios.calmarRatio),
+      calmarRatio: round4(calmar),
       icIr: round4(periodReport.ic.ir),
       icMean: round4(periodReport.ic.mean),
       walkForwardRatio: round4(wfRatio),
@@ -1370,6 +1428,7 @@ function evaluateFactorHypothesis(
     },
     dailyReturnSeries: retSeries,
     benchmarkReturnSeries: retSeries.map(() => 0),
+    dsrInput: { sharpe: sharpePerPeriod, samples: n, skew, kurt },
   };
 }
 
@@ -1570,37 +1629,38 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     };
   }
 
-  const iterations: AutoResearchIterationRecord[] = [];
+  const pending: PendingEvaluation[] = [];
   const poolReturns: number[][] = [];
   let benchmarkReturns: number[] = [];
-  let incumbent: AutoResearchIterationRecord | null = null;
-  let lastCscv: AutoResearchCscvSummary | null = null;
   let stopReason: AutoResearchStopReason = 'completed';
 
   for (let idx = 0; idx < candidates.length; idx += 1) {
-    if (iterations.length >= program.budget.maxIterations) {
+    if (pending.length >= program.budget.maxIterations) {
       stopReason = 'budget_iterations';
       break;
     }
-    if (idx > 0 && clock() - startMs >= program.budget.maxDurationMs) {
+    // 时间预算在候选边界生效（含首个候选之前，原先 idx>0 漏掉首候选前的检查）。
+    // 单候选的同步评估内部不可抢占：受数据规模/窗口数上限约束，如实说明而非假装可取消。
+    if (clock() - startMs >= program.budget.maxDurationMs) {
       stopReason = 'budget_duration';
       break;
     }
     // 累计试验预算：历史试验 + 本轮已评估数达到上限即停（再试就是在同一份数据上继续挖）
     const trialCap = program.budget.maxCumulativeTrials;
-    if (trialCap !== undefined && priorTrials + iterations.length >= trialCap) {
+    if (trialCap !== undefined && priorTrials + pending.length >= trialCap) {
       stopReason = 'budget_trials';
       break;
     }
 
     const iterStart = clock();
     const hypothesis = candidates[idx];
-    const iterationNum = iterations.length + 1;
+    const iterationNum = pending.length + 1;
     const trialsSoFar = priorTrials + iterationNum;
 
     let rawMetrics: Omit<AutoResearchIterationMetrics, 'objectiveScore' | 'cscvPbo'>;
     let overrideCscvPbo: number | null | undefined;
     let dailySeries: number[] = [];
+    let dsrInput: DsrInput | null;
 
     if (input.evaluator) {
       const custom = input.evaluator({
@@ -1612,6 +1672,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       rawMetrics = custom.metrics;
       overrideCscvPbo = custom.metrics.cscvPbo;
       dailySeries = custom.dailyReturnSeries ?? [];
+      dsrInput = customDsrInput(dailySeries);
     } else if (hypothesis.kind === 'factor' || program.mode === 'factor') {
       const evaluated = evaluateFactorHypothesis(
         hypothesis,
@@ -1621,6 +1682,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       );
       rawMetrics = evaluated.metrics;
       dailySeries = evaluated.dailyReturnSeries;
+      dsrInput = evaluated.dsrInput;
       if (benchmarkReturns.length === 0) benchmarkReturns = evaluated.benchmarkReturnSeries;
     } else {
       if (!input.ohlcv || input.ohlcv.length < 10) {
@@ -1635,63 +1697,93 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       );
       rawMetrics = evaluated.metrics;
       dailySeries = evaluated.dailyReturnSeries;
+      dsrInput = evaluated.dsrInput;
       if (benchmarkReturns.length === 0) benchmarkReturns = evaluated.benchmarkReturnSeries;
     }
 
     if (dailySeries.length > 0) poolReturns.push(dailySeries);
-
-    const poolCscv = computePoolCscv(poolReturns, benchmarkReturns, program.gates.maxPbo);
-    if (poolCscv) lastCscv = poolCscv;
-    const cscvPbo = overrideCscvPbo !== undefined ? overrideCscvPbo : (poolCscv?.pbo ?? null);
-
-    const objectiveScore = computeObjectiveScore(program.objective, rawMetrics);
-    const metrics: AutoResearchIterationMetrics = {
-      ...rawMetrics,
-      objectiveScore,
-      cscvPbo,
-    };
-
-    const failedGates = evaluateResearchGates(metrics, program.gates, program.mode);
-    let decision: AutoResearchDecision;
-    let promoted = false;
-    let reason: string;
-
-    if (failedGates.length > 0) {
-      decision = 'discard';
-      reason = `未通过门禁：${failedGates.join('；')}`;
-    } else if (!incumbent) {
-      decision = 'keep';
-      promoted = true;
-      reason = `通过全部门禁，确立为初始现任最优（${program.objective}=${objectiveScore.toFixed(4)}）`;
-    } else if (objectiveScore > incumbent.metrics.objectiveScore + 1e-9) {
-      decision = 'keep';
-      promoted = true;
-      reason = `通过全部门禁并超越现任最优（${incumbent.metrics.objectiveScore.toFixed(4)} → ${objectiveScore.toFixed(4)}）`;
-    } else {
-      decision = 'discard';
-      reason = `通过门禁但目标分未超越现任最优（${objectiveScore.toFixed(4)} ≤ ${incumbent.metrics.objectiveScore.toFixed(4)}）`;
-    }
-
-    const iterRecord: AutoResearchIterationRecord = {
-      iteration: iterationNum,
+    pending.push({
       hypothesis,
-      metrics,
-      decision,
-      promoted,
-      failedGates,
-      reason,
+      rawMetrics,
+      dailySeries,
+      overrideCscvPbo,
+      dsrInput,
       durationMs: Math.max(0, clock() - iterStart),
       trialsSoFar,
-    };
-
-    iterations.push(iterRecord);
-    if (promoted) incumbent = iterRecord;
+    });
   }
 
-  const kept = iterations.filter((it) => it.decision === 'keep').length;
+  // DSR 的搜索次数与 CSCV 收益矩阵都必须取完整候选池终态；不得用逐轮前缀提前晋升。
+  const finalTrials = priorTrials + pending.length;
+  const finalCscv = computePoolCscv(poolReturns, benchmarkReturns, program.gates.maxPbo);
+  const evaluated = pending.map((item) => {
+    const dsr = item.dsrInput
+      ? round4(
+          deflatedSharpeRatio(
+            item.dsrInput.sharpe,
+            Math.max(1, finalTrials),
+            item.dsrInput.samples,
+            item.dsrInput.skew,
+            item.dsrInput.kurt,
+          ),
+        )
+      : item.rawMetrics.dsr;
+    const objectiveScore = computeObjectiveScore(program.objective, { ...item.rawMetrics, dsr });
+    const metrics: AutoResearchIterationMetrics = {
+      ...item.rawMetrics,
+      dsr,
+      objectiveScore,
+      cscvPbo: item.overrideCscvPbo !== undefined ? item.overrideCscvPbo : (finalCscv?.pbo ?? null),
+    };
+    return {
+      item,
+      metrics,
+      failedGates: evaluateResearchGates(metrics, program.gates, program.mode),
+    };
+  });
+
+  let bestIndex = -1;
+  for (let i = 0; i < evaluated.length; i += 1) {
+    if (evaluated[i].failedGates.length > 0) continue;
+    if (
+      bestIndex < 0 ||
+      evaluated[i].metrics.objectiveScore > evaluated[bestIndex].metrics.objectiveScore + 1e-9
+    ) {
+      bestIndex = i;
+    }
+  }
+
+  const iterations: AutoResearchIterationRecord[] = evaluated.map(
+    ({ item, metrics, failedGates }, i) => {
+      const promoted = i === bestIndex;
+      const decision = promoted ? 'keep' : 'discard';
+      let reason: string;
+      if (failedGates.length > 0) {
+        reason = `终态复核未通过门禁：${failedGates.join('；')}`;
+      } else if (promoted) {
+        reason = `完整候选池终态复算后通过全部门禁，且目标分最高（${program.objective}=${metrics.objectiveScore.toFixed(4)}）`;
+      } else {
+        reason = `终态复算通过门禁，但目标分未超越最终最优（${program.objective}=${metrics.objectiveScore.toFixed(4)}）`;
+      }
+      return {
+        iteration: i + 1,
+        hypothesis: item.hypothesis,
+        metrics,
+        decision,
+        promoted,
+        failedGates,
+        reason,
+        durationMs: item.durationMs,
+        trialsSoFar: item.trialsSoFar,
+      };
+    },
+  );
+  const incumbent = bestIndex >= 0 ? iterations[bestIndex] : null;
+
+  const kept = incumbent ? 1 : 0;
   const discarded = iterations.length - kept;
   const totalDurationMs = Math.max(0, clock() - startMs);
-  registration.cumulativeTrials = priorTrials + iterations.length;
+  registration.cumulativeTrials = finalTrials;
 
   const summary = {
     totalCandidates: candidates.length,
@@ -1713,7 +1805,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     incumbent,
     iterations,
     summary,
-    cscv: lastCscv,
+    cscv: finalCscv,
   };
 
   const persisted = dryRun ? null : recordAutoResearchRun(runPayload, input.ledgerOptions);
@@ -1735,7 +1827,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     incumbent,
     iterations,
     summary,
-    cscv: lastCscv,
+    cscv: finalCscv,
     markdownReport: renderAutoResearchRunMarkdown(runRecord),
   };
 }

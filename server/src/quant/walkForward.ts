@@ -29,6 +29,7 @@
 import type { OHLCVData, StrategyConfig, BacktestResult } from './types.js';
 import { compareBacktests } from './backtestEvaluator.js';
 import type { BacktestComparison, CompareOptions } from './backtestEvaluator.js';
+import { computePerformance } from './analyzers.js';
 
 // ============================================================
 // 第一部分：简单滚动窗口评估（旧 API，保留以兼容现有调用方）
@@ -104,6 +105,13 @@ export interface WalkForwardOptions {
   step?: number;
   /** oosRatio 稳健阈值，默认 0.5 */
   oosRatioThreshold?: number;
+  /**
+   * OOS 预热根数：test 窗口向前借用 train 末尾的历史 K 线，让长周期指标在 OOS
+   * 首日即就绪、持仓状态连续（预热段可交易并持仓进入 OOS）。预热只用历史数据，
+   * 不构成前视；绩效指标仍只统计真实 OOS 段。默认 max(20, 最长参数周期+2)；
+   * 显式传 0 可退回旧行为（无预热）。
+   */
+  warmupBars?: number;
 }
 
 /** 取回测结果的关键指标（缺省安全值） */
@@ -112,6 +120,41 @@ function metricsOf(r: BacktestResult) {
     sharpeRatio: isFinite(r.sharpeRatio) ? r.sharpeRatio : 0,
     totalReturn: isFinite(r.totalReturn) ? r.totalReturn : 0,
     maxDrawdown: isFinite(r.maxDrawdown) ? r.maxDrawdown : 0,
+  };
+}
+
+/** OOS 预热根数默认值：至少覆盖最长指标周期，避免长周期策略 OOS 起始段全程 hold */
+function defaultWarmupBars(strategy: StrategyConfig): number {
+  const periods = Object.values(strategy.params ?? {}).filter((v) => Number.isFinite(v) && v > 0);
+  const longest = periods.length ? Math.max(...periods) : 20;
+  return Math.max(20, Math.ceil(longest) + 2);
+}
+
+/**
+ * 只统计真实 OOS 段（testStart 起）的绩效：预热段的权益与交易不计入指标，
+ * 但预热段形成的持仓/现金状态已体现在 OOS 首日的权益水平中（持仓连续性）。
+ */
+function metricsOfOosWindow(r: BacktestResult, testStart: string, strategy: StrategyConfig) {
+  const equityCurve = (r.equityCurve ?? []).filter((p) => p.date >= testStart);
+  const trades = (r.trades ?? []).filter((t) => t.date >= testStart);
+  if (equityCurve.length < 2) return metricsOf(r);
+  // 引擎 equityCurve 以初始资金=100 起算；截取 OOS 段后按 OOS 首值重归一，
+  // 否则 totalReturn 会把预热段涨幅计入（以 100 为基而非 OOS 首值）。
+  // Sharpe（收益差分）与 maxDrawdown（相对峰值）对缩放不变，归一不影响二者。
+  const base = equityCurve[0].value;
+  const normalized =
+    base > 0
+      ? equityCurve.map((p) => ({ date: p.date, value: (p.value / base) * 100 }))
+      : equityCurve;
+  const stats = computePerformance({
+    equityCurve: normalized,
+    trades,
+    costRate: strategy.commission ?? 0.0003,
+  });
+  return {
+    sharpeRatio: isFinite(stats.sharpeRatio) ? stats.sharpeRatio : 0,
+    totalReturn: isFinite(stats.totalReturn) ? stats.totalReturn : 0,
+    maxDrawdown: isFinite(stats.maxDrawdown) ? stats.maxDrawdown : 0,
   };
 }
 
@@ -148,7 +191,12 @@ export function walkForwardBacktest(
 
   const folds: WalkForwardFold[] = windows.map((w, i) => {
     const trainData = ohlcv.slice(w.train[0], w.train[1] + 1);
-    const testData = ohlcv.slice(w.test[0], w.test[1] + 1);
+    // OOS 预热：向前借用 train 末尾历史（不越出 train 起点，绝无未来数据），
+    // 让长周期指标在 OOS 首日就绪、预热段持仓连续进入 OOS；warmup=0 退回旧行为。
+    const warmup = Math.max(0, opts.warmupBars ?? defaultWarmupBars(strategy));
+    const testSliceStart = Math.max(w.train[0], w.test[0] - warmup);
+    const testData = ohlcv.slice(testSliceStart, w.test[1] + 1);
+    const testStartDate = ohlcv[w.test[0]]?.date;
     const trainStrat: StrategyConfig = {
       ...strategy,
       startDate: trainData[0]?.date ?? strategy.startDate,
@@ -156,11 +204,15 @@ export function walkForwardBacktest(
     };
     const testStrat: StrategyConfig = {
       ...strategy,
-      startDate: testData[0]?.date ?? strategy.startDate,
-      endDate: testData[testData.length - 1]?.date ?? strategy.endDate,
+      startDate: testStartDate ?? strategy.startDate,
+      endDate: ohlcv[w.test[1]]?.date ?? strategy.endDate,
     };
     const tm = metricsOf(runBacktest(trainData, trainStrat));
-    const pm = metricsOf(runBacktest(testData, testStrat));
+    const rawTest = runBacktest(testData, testStrat);
+    const pm =
+      testSliceStart === w.test[0] || !testStartDate
+        ? metricsOf(rawTest)
+        : metricsOfOosWindow(rawTest, testStartDate, strategy);
     return {
       index: i,
       train: { start: trainStrat.startDate, end: trainStrat.endDate, ...tm },

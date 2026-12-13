@@ -27,7 +27,7 @@ function clamp01(v: number): number {
 type NewsOverlayLike = {
   polarity: number;
   since?: string;
-  items?: { publishedAt: string; polarity: number }[];
+  items?: { publishedAt: string; polarity: number; weight?: number }[];
 };
 
 /** 归一化后的新闻时间线条目 */
@@ -37,6 +37,8 @@ interface NewsTimelinePoint {
   /** 发布日（YYYY-MM-DD） */
   date: string;
   polarity: number;
+  /** 条目相对权重（渠道/互动等；缺省 1，与聚合口径一致） */
+  weight: number;
 }
 
 /** 把 items 时间线归一化为按发布日升序的列表（非法日期/极性一律剔除） */
@@ -46,19 +48,23 @@ function normalizeNewsTimeline(overlay: NewsOverlayLike | undefined): NewsTimeli
       publishedAt: String(pt.publishedAt ?? ''),
       date: String(pt.publishedAt ?? '').slice(0, 10),
       polarity: Number(pt.polarity),
+      weight:
+        typeof pt.weight === 'number' && Number.isFinite(pt.weight) && pt.weight > 0
+          ? pt.weight
+          : 1,
     }))
     .filter((pt) => /^\d{4}-\d{2}-\d{2}$/.test(pt.date) && Number.isFinite(pt.polarity))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-/** 对已按发布日升序的时间线做时效衰减加权，得到 barDate 的姿态；无可用条目时返回 1 */
+/** 对已按发布日升序的时间线做时效衰减 × 条目权重加权，得到 barDate 的姿态；无可用条目时返回 1 */
 function aggregateNewsPosture(points: NewsTimelinePoint[], barDate: string): number {
   let wSum = 0;
   let pSum = 0;
   for (const pt of points) {
     if (pt.date > barDate) break; // 已排序：其后条目均晚于本 bar（未来信息，跳过）
     const age = Math.max(0, (Date.parse(barDate) - Date.parse(pt.date)) / 86400000);
-    const w = Math.pow(2, -age / NEWS_HALF_LIFE_DAYS);
+    const w = Math.pow(2, -age / NEWS_HALF_LIFE_DAYS) * pt.weight;
     wSum += w;
     pSum += w * Math.max(-1, Math.min(1, pt.polarity));
   }
