@@ -22,6 +22,8 @@ export default [
       '**/node_modules/**',
       '**/cache/**',
       '**/coverage/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
       // TypeScript 文件交由 tsc/oxlint 静态分析，避免 ESLint 用 espree 解析 TS 语法报错
       // （本配置无 TS parser，放开会全线解析失败；TS 已由 oxlint + tsc 覆盖）
       '**/*.ts',

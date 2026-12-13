@@ -9,9 +9,11 @@ import {
   type CostModel,
 } from './costModel.js';
 import { getBenchmarkCurve } from './dataProvider.js';
-import { limitPctForCode } from './paperTrading.js';
+import { computeAShareLimitPrices, limitPctForCode } from './paperTrading.js';
 import { computeBacktestTearsheet } from './tearsheet.js';
 import type { BacktestResult, FactorOverlay, OHLCVData, StrategyConfig, Trade } from './types.js';
+
+export { computeAShareLimitPrices, limitPctForCode };
 
 /**
  * 新闻时效衰减半衰期（天）：与 newsSignal.NEWS_MODEL_CONSTANTS.HALF_LIFE_DAYS 保持一致。
@@ -194,6 +196,8 @@ export interface BacktestEngineOptions {
    * 停牌顺延、涨跌停拒单、整手与 T+1 可卖约束不受影响——成交只会更晚，不会更早。
    */
   executionDelayBars?: number;
+  /** 可选：显式标记 ST / *ST 股（主板涨跌停收窄至 ±5%）；缺省回退 strategy.isSt ?? false */
+  isSt?: boolean;
 }
 
 /** 额外延迟上限：超过 5 根 bar 已无诊断意义，且能拦住把天数误写成 bar 数（如 250）导致的静默空转 */
@@ -315,6 +319,7 @@ export function runBacktest(
     );
 
   const executionDelayBars = resolveExecutionDelayBars(engineOptions?.executionDelayBars);
+  const isSt = engineOptions?.isSt ?? strategy.isSt ?? false;
 
   let cash = initialCapital;
   let position = 0; // 持仓股数
@@ -360,11 +365,12 @@ export function runBacktest(
     //    动量类策略的可成交性。无法成交的信号按市价单当日失效处理（丢弃并告警），
     //    与模拟盘的"拒单"语义一致；上一 bar 的 close 即本 bar 的前收盘价。
     const prevClose = i > 0 ? data[i - 1].close : undefined;
-    const limitPct = limitPctForCode(strategy.stockCode ?? '', 0.1);
-    const limitUp =
-      prevClose !== undefined ? Math.round(prevClose * (1 + limitPct) * 100) / 100 : undefined;
-    const limitDown =
-      prevClose !== undefined ? Math.round(prevClose * (1 - limitPct) * 100) / 100 : undefined;
+    const limits =
+      prevClose !== undefined
+        ? computeAShareLimitPrices(prevClose, strategy.stockCode ?? '', { isSt })
+        : undefined;
+    const limitUp = limits?.limitUpPrice;
+    const limitDown = limits?.limitDownPrice;
     const tradable = bar.volume > 0;
     const buyRejected =
       due &&
@@ -410,8 +416,11 @@ export function runBacktest(
         // A股100股整数倍；分母 = 价格 × (1 + openRate + 冲击上限率)，minCost 仍忽略
         // （由落账前复核兜底）。impactCost 缺省的 simple 模型分母不变，行为与历史一致。
         const impactCapRate = costModel.impactCost ?? 0;
+        const transferFeeRate = Math.max(0, costModel.transferFeeRate ?? 0);
         let shares =
-          Math.floor(deployable / (price * (1 + costModel.openRate + impactCapRate)) / 100) * 100;
+          Math.floor(
+            deployable / (price * (1 + costModel.openRate + transferFeeRate + impactCapRate)) / 100,
+          ) * 100;
         // H1 落账前复核：预算估算忽略 minCost（最低佣金），小额单笔费用占比可能超费率；
         // total + impact > cash 时按可用现金比例降档股数（整手约束保留）重试。
         // 比例降档严格递减（100 的倍数），循环必然终止；降档后不足一手则跳过本次买入。
@@ -515,7 +524,8 @@ export function runBacktest(
     // （open × (1±slippage)），滑点已体现在价差里，此处仅传佣金/税费率，
     // 去除旧常量 0.001（佣金+滑点）对已含滑点价格的二次计费；
     // 买卖双边费率不同（卖出含印花税）时取双边均值。
-    costRate: (costModel.openRate + costModel.closeRate) / 2,
+    costRate:
+      (costModel.openRate + costModel.closeRate) / 2 + Math.max(0, costModel.transferFeeRate ?? 0),
   } satisfies AnalyzerContext);
   const round = (v: number) => Math.round(v * 100) / 100;
   // QuantStats 诊断报告基于全精度 equityCurveRaw 计算，避免 2 位展示舍入放大波动与尾部偏差

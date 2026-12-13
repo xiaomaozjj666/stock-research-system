@@ -27,6 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { DATA_ROOT } from '../dataRoot.js';
+import type { MonteCarloRobustness, RobustnessGrade } from './monteCarlo.js';
 
 /** 研究目标函数 */
 export type AutoResearchObjective = 'sharpe' | 'ic_ir' | 'calmar' | 'composite';
@@ -159,6 +160,38 @@ export interface AutoResearchIterationRecord {
   durationMs: number;
   /** 截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N */
   trialsSoFar?: number;
+  /** 蒙特卡洛路径稳健性评级（仅在最终胜出者且具备充足收益序列时附加） */
+  robustnessGrade?: RobustnessGrade | null;
+}
+
+/** 封存留出盲测（Sealed Holdout Blind Test）一次性评估结果 */
+export interface AutoResearchHoldoutEvaluation {
+  /** 留出窗口年化夏普比率 */
+  sharpe: number;
+  /** 留出窗口总收益率（%） */
+  totalReturn: number;
+  /** 留出窗口最大回撤（%，非负） */
+  maxDrawdown: number;
+  /** 留出窗口胜率（%） */
+  winRate: number;
+  /** 留出窗口交易次数 */
+  tradeCount: number;
+  /** 留出窗口起始日期（YYYY-MM-DD） */
+  startDate: string;
+  /** 留出窗口结束日期（YYYY-MM-DD） */
+  endDate: string;
+  /** 留出窗口数据点/K 线根数 */
+  barsCount: number;
+  /** 留出数据段的 SHA-256 指纹（用于识别跨运行重复窥视同一留出集） */
+  holdoutFingerprint: string;
+  /** 纪律标记：仅对最终胜出者一次性盲测，开发阶段候选全程不可见 */
+  evaluatedOnce: true;
+  /** 留出盲测是否通过（sharpe > 0 且 maxDrawdown ≤ gates.maxDrawdown） */
+  passed: boolean;
+  /** 本次运行之前，台账内对同一 holdoutFingerprint 已执行过的盲测次数 */
+  priorEvaluationsOnSameHoldout: number;
+  /** 当 priorEvaluationsOnSameHoldout > 0 时触发的显式重复窥视告警 */
+  repeatedHoldoutWarning?: string;
 }
 
 /** 候选池 CSCV 汇总 */
@@ -216,8 +249,14 @@ export interface AutoResearchRunRecord {
     discarded: number;
     durationMs: number;
     stopReason: AutoResearchStopReason;
+    /** 最终胜出者的块自助蒙特卡洛稳健性等级（A/B/C/D/F）；无胜出者或样本不足时为 null */
+    robustnessGrade?: RobustnessGrade | null;
   };
   cscv: AutoResearchCscvSummary | null;
+  /** 最终胜出者的块自助蒙特卡洛路径稳健性评估（可选，旧记录可能缺省） */
+  monteCarlo?: MonteCarloRobustness | null;
+  /** 封存留出盲测一次性评估结果（启用 holdoutRatio/holdoutBars 且存在胜出者时落盘） */
+  holdoutEvaluation?: AutoResearchHoldoutEvaluation | null;
 }
 
 export type AutoResearchRunInput = Omit<AutoResearchRunRecord, 'id' | 'createdAt'>;
@@ -293,6 +332,71 @@ interface StoreReadResult {
   degraded: boolean;
 }
 
+/** 校验单条落盘记录的基础结构，防止篡改/损坏条目（如 {"items":[null]}）绕过 fail-closed */
+function isValidRunRecord(item: unknown): item is AutoResearchRunRecord {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const r = item as Record<string, unknown>;
+  if (typeof r.id !== 'string' || r.id.length === 0) return false;
+  if (typeof r.createdAt !== 'string') return false;
+  if (typeof r.programName !== 'string') return false;
+  if (r.mode !== 'strategy' && r.mode !== 'factor') return false;
+  if (
+    r.objective !== 'sharpe' &&
+    r.objective !== 'ic_ir' &&
+    r.objective !== 'calmar' &&
+    r.objective !== 'composite'
+  ) {
+    return false;
+  }
+  if (!Array.isArray(r.iterations)) return false;
+  const s = r.summary as Record<string, unknown> | null | undefined;
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+  if (
+    typeof s.evaluated !== 'number' ||
+    !Number.isInteger(s.evaluated) ||
+    s.evaluated < 0 ||
+    typeof s.kept !== 'number' ||
+    !Number.isInteger(s.kept) ||
+    s.kept < 0 ||
+    typeof s.discarded !== 'number' ||
+    !Number.isInteger(s.discarded) ||
+    s.discarded < 0 ||
+    typeof s.totalCandidates !== 'number' ||
+    !Number.isInteger(s.totalCandidates) ||
+    s.totalCandidates < 0
+  ) {
+    return false;
+  }
+  if (r.registration !== undefined && r.registration !== null) {
+    const reg = r.registration as Record<string, unknown>;
+    if (
+      typeof reg !== 'object' ||
+      Array.isArray(reg) ||
+      typeof reg.programHash !== 'string' ||
+      !Array.isArray(reg.candidateIds) ||
+      typeof reg.priorTrials !== 'number' ||
+      !Number.isFinite(reg.priorTrials) ||
+      typeof reg.cumulativeTrials !== 'number' ||
+      !Number.isFinite(reg.cumulativeTrials)
+    ) {
+      return false;
+    }
+  }
+  if (r.holdoutEvaluation !== undefined && r.holdoutEvaluation !== null) {
+    const he = r.holdoutEvaluation as Record<string, unknown>;
+    if (
+      typeof he !== 'object' ||
+      Array.isArray(he) ||
+      typeof he.holdoutFingerprint !== 'string' ||
+      he.holdoutFingerprint.length === 0 ||
+      he.evaluatedOnce !== true
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function readStore(opts: AutoResearchLedgerOptions = {}): StoreReadResult {
   const { jsonPath } = resolveAutoResearchLedgerPaths(opts);
   let key = jsonPath;
@@ -315,11 +419,11 @@ function readStore(opts: AutoResearchLedgerOptions = {}): StoreReadResult {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as LedgerStore;
-    if (parsed && Array.isArray(parsed.items)) {
+    if (parsed && Array.isArray(parsed.items) && parsed.items.every(isValidRunRecord)) {
       storeCache = { key, store: parsed };
       return { store: parsed, degraded: false };
     }
-    // 结构不合法：不缓存空台账——否则下一次写入会把历史覆盖成只剩新记录
+    // 结构不合法（含单项畸形/null）：不缓存空台账——否则下一次写入会把历史覆盖成只剩新记录
     return { store: { items: [] }, degraded: true };
   } catch {
     // 文件损坏或瞬时读失败：同样不缓存，交由调用方 fail-closed
@@ -468,6 +572,23 @@ export function renderAutoResearchRunMarkdown(run: AutoResearchRunRecord): strin
     lines.push(
       `- **候选池 CSCV**: PBO=${fmtNum(run.cscv.pbo, 3)} (${run.cscv.passed ? 'PASS' : 'FAIL'}, blocks=${run.cscv.numBlocks}, strategies=${run.cscv.numStrategies}, combos=${run.cscv.nCombinations})`,
     );
+  }
+
+  if (run.monteCarlo) {
+    const mc = run.monteCarlo;
+    lines.push(
+      `- **蒙特卡洛稳健性**: 等级 **${mc.robustnessGrade}**（${mc.iterations} 次，块长 ${mc.blockSize} 日，样本 ${mc.sampleDays} 日）· 终值收益 P5/P50/P95 = ${fmtNum(mc.terminalReturn.p5, 2)}% / ${fmtNum(mc.terminalReturn.p50, 2)}% / ${fmtNum(mc.terminalReturn.p95, 2)}% · 正收益概率 ${(mc.probPositive * 100).toFixed(1)}% · 最大回撤 P95 = ${fmtNum(mc.maxDrawdown.p95, 2)}%`,
+    );
+  }
+
+  if (run.holdoutEvaluation) {
+    const he = run.holdoutEvaluation;
+    lines.push(
+      `- **封存留出盲测（Holdout）**: ${he.passed ? 'PASS' : 'FAIL'} · 区间 ${he.startDate} ~ ${he.endDate}（${he.barsCount} 根）· 指纹 \`${he.holdoutFingerprint.slice(0, 16)}\` · evaluatedOnce=${he.evaluatedOnce} · Sharpe=${fmtNum(he.sharpe, 2)}, Return=${fmtNum(he.totalReturn, 2)}%, MaxDD=${fmtNum(he.maxDrawdown, 2)}%, WinRate=${fmtNum(he.winRate, 1)}%, Trades=${he.tradeCount} · 同指纹历史评估 ${he.priorEvaluationsOnSameHoldout} 次`,
+    );
+    if (he.repeatedHoldoutWarning) {
+      lines.push(`- **留出重复窥视告警**: ${escapeCell(he.repeatedHoldoutWarning)}`);
+    }
   }
 
   lines.push(
@@ -625,6 +746,22 @@ export function countPriorAutoResearchTrials(
     trials += run.summary?.evaluated ?? 0;
   }
   return { trials, degraded: false };
+}
+
+/** 统计台账内对同一留出盲测指纹已执行过的评估次数（防止静默多次窥视同一留出集） */
+export function countPriorHoldoutEvaluations(
+  holdoutFingerprint: string,
+  opts: AutoResearchLedgerOptions = {},
+): { count: number; degraded: boolean } {
+  const { store, degraded } = readStore(opts);
+  if (degraded) return { count: 0, degraded: true };
+  let count = 0;
+  for (const run of store.items) {
+    if (run.holdoutEvaluation?.holdoutFingerprint === holdoutFingerprint) {
+      count += 1;
+    }
+  }
+  return { count, degraded: false };
 }
 
 /** 清空台账（测试隔离用） */

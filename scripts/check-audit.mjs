@@ -19,17 +19,9 @@ import { execFileSync } from 'node:child_process';
 /**
  * 当前豁免项。每一项必须给理由，且理由要能回答「为什么可以放行」。
  * 删除条件：上游发布修复后，删掉对应条目即可恢复严格门禁。
+ * 当前保持为空（历史 picomatch 豁免 1247710 已随依赖升级归零）。
  */
-const ALLOW_LIST = {
-  // GHSA-fc5q-39xc-vjpf（npm advisory id 1247710）：picomatch 通过单分支重复
-  // extglob 的 ReDoS。受影响范围是 picomatch 全部版本，上游尚无修复。
-  // 在本项目中 picomatch 只被 vite / vitest 在构建与测试时用于匹配**开发者
-  // 自己配置**的 glob（vite.config / vitest.config），运行时服务不依赖它，
-  // 不存在「攻击者可控 glob 输入」的可达路径，故实际不可利用。
-  // 跟踪：https://github.com/advisories/GHSA-fc5q-39xc-vjpf
-  1247710:
-    'picomatch ReDoS（GHSA-fc5q-39xc-vjpf）：仅 dev 构建链使用、无运行时可达路径，上游未修复',
-};
+const ALLOW_LIST = {};
 
 const ALLOWED_IDS = new Set(Object.keys(ALLOW_LIST).map(Number));
 

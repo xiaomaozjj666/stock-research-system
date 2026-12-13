@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_COST_MODEL,
   A_SHARE_COST_MODEL,
+  A_SHARE_FULL_COST_MODEL,
+  A_SHARE_TRANSFER_FEE_RATE,
   makeCostModel,
   buyCost,
   sellProceeds,
@@ -91,5 +93,39 @@ describe('marketImpactCost 二次方市场冲击（qlib Exchange，无量纲参�
 
   it('A 股真实模型默认启用冲击系数 0.1（qlib 推荐值）', () => {
     expect(A_SHARE_COST_MODEL.impactCost).toBe(0.1);
+  });
+});
+
+describe('transferFeeRate 中国结算双边过户费（0.01‰ 单独计收，不并入最低佣金门槛）', () => {
+  it('A_SHARE_TRANSFER_FEE_RATE = 0.00001 且 A_SHARE_FULL_COST_MODEL 默认启用', () => {
+    expect(A_SHARE_TRANSFER_FEE_RATE).toBe(0.00001);
+    expect(A_SHARE_FULL_COST_MODEL.transferFeeRate).toBe(0.00001);
+    expect(A_SHARE_FULL_COST_MODEL.openRate).toBe(A_SHARE_COST_MODEL.openRate);
+    expect(A_SHARE_FULL_COST_MODEL.closeRate).toBe(A_SHARE_COST_MODEL.closeRate);
+    expect(A_SHARE_FULL_COST_MODEL.minCost).toBe(5);
+    expect(DEFAULT_COST_MODEL.transferFeeRate).toBeUndefined();
+  });
+
+  it('大额成交：双边按成交额 × 0.00001 独立叠加过户费', () => {
+    // 10000 股 × 10 元 = 100,000 元；佣金 25 + 过户费 1 = 26 元
+    const buy = buyCost(A_SHARE_FULL_COST_MODEL, 10_000, 10);
+    expect(buy.fee).toBeCloseTo(26, 6);
+    expect(buy.total).toBeCloseTo(100_026, 6);
+
+    // 卖出：佣金+印花税 75 + 过户费 1 = 76 元
+    const sell = sellProceeds(A_SHARE_FULL_COST_MODEL, 10_000, 10);
+    expect(sell.fee).toBeCloseTo(76, 6);
+    expect(sell.proceeds).toBeCloseTo(99_924, 6);
+  });
+
+  it('小额成交触及 5 元最低佣金时，过户费仍按成交额单独加收（中国结算规则）', () => {
+    // 100 股 × 10 元 = 1,000 元；佣金触发最低 5 元，过户费 = 1000 × 0.00001 = 0.01 元 → 总费 5.01 元
+    const buy = buyCost(A_SHARE_FULL_COST_MODEL, 100, 10);
+    expect(buy.fee).toBeCloseTo(5.01, 6);
+    expect(buy.total).toBeCloseTo(1005.01, 6);
+
+    const sell = sellProceeds(A_SHARE_FULL_COST_MODEL, 100, 10);
+    expect(sell.fee).toBeCloseTo(5.01, 6);
+    expect(sell.proceeds).toBeCloseTo(994.99, 6);
   });
 });

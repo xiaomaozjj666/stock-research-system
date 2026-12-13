@@ -21,6 +21,11 @@ export interface CostModel {
   /** 滑点率（买入上滑 / 卖出下滑），0.001 = 0.1% */
   slippage: number;
   /**
+   * 过户费率（中国结算双边过户费，默认 0 = 保持历史口径；A 股真实费率 0.01‰ = 0.00001）。
+   * 按中国结算规则单独计收，不并入最低 5 元佣金门槛（即小额成交触及 5 元最低佣金时仍额外收取过户费）。
+   */
+  transferFeeRate?: number;
+  /**
    * 二次方市场冲击系数（qlib Exchange `impact_cost`，推荐 0.1）：
    * 冲击金额 = impactCost × (成交股数/当日成交量)² × 成交额——无量纲参与率越高冲击越大，
    * 且金额有上界 impactCost × 成交额；
@@ -28,6 +33,9 @@ export interface CostModel {
    */
   impactCost?: number;
 }
+
+/** 中国结算 A 股双边过户费率（0.01‰ = 0.001% = 0.00001，买卖双边按成交额计收） */
+export const A_SHARE_TRANSFER_FEE_RATE = 0.00001;
 
 /** 默认模型：佣金双边对称（保持历史行为），无最低费用 */
 export const DEFAULT_COST_MODEL: CostModel = {
@@ -50,6 +58,15 @@ export const A_SHARE_COST_MODEL: CostModel = {
   minCost: 5,
   slippage: 0.001,
   impactCost: 0.1,
+};
+
+/**
+ * A 股全口径费率模型：在 A_SHARE_COST_MODEL 基础上增加中国结算双边过户费（0.01‰ = 0.00001）。
+ * 单独导出以保持 A_SHARE_COST_MODEL 既有回归数值兼容，供高精度回测与模拟盘对齐使用。
+ */
+export const A_SHARE_FULL_COST_MODEL: CostModel = {
+  ...A_SHARE_COST_MODEL,
+  transferFeeRate: A_SHARE_TRANSFER_FEE_RATE,
 };
 
 /** 以默认模型为底，按需覆盖字段构造新模型 */
@@ -77,24 +94,34 @@ export function marketImpactCost(
   return k * participation * participation * tradeVal;
 }
 
-/** 买入成本：总支出 = 成交额 + 费用（费用 = max(成交额×openRate, minCost)） */
+/**
+ * 买入成本：总支出 = 成交额 + 费用。
+ * 费用 = max(成交额×openRate, minCost) + 成交额×transferFeeRate（过户费单独计收，不并入最低佣金门槛）。
+ */
 export function buyCost(
   model: CostModel,
   shares: number,
   price: number,
 ): { total: number; fee: number } {
   const gross = shares * price;
-  const fee = Math.max(gross * model.openRate, model.minCost);
+  const commission = Math.max(gross * model.openRate, model.minCost);
+  const transferFee = gross * Math.max(0, model.transferFeeRate ?? 0);
+  const fee = commission + transferFee;
   return { total: gross + fee, fee };
 }
 
-/** 卖出所得：净收入 = 成交额 − 费用（费用 = max(成交额×closeRate, minCost)） */
+/**
+ * 卖出所得：净收入 = 成交额 − 费用。
+ * 费用 = max(成交额×closeRate, minCost) + 成交额×transferFeeRate（过户费单独计收，不并入最低佣金门槛）。
+ */
 export function sellProceeds(
   model: CostModel,
   shares: number,
   price: number,
 ): { proceeds: number; fee: number } {
   const gross = shares * price;
-  const fee = Math.max(gross * model.closeRate, model.minCost);
+  const commissionAndTax = Math.max(gross * model.closeRate, model.minCost);
+  const transferFee = gross * Math.max(0, model.transferFeeRate ?? 0);
+  const fee = commissionAndTax + transferFee;
   return { proceeds: gross - fee, fee };
 }

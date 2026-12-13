@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import App from './App';
 
@@ -163,6 +163,11 @@ function stubSectionRects(centerId: string | null) {
     } as DOMRect;
   });
 }
+
+// 预热唯一未 mock 的懒加载主视图 ReportView：消除并行 Vitest 高负载下首次动态 import 冷启动触发 1s 超时抖动
+beforeAll(async () => {
+  await import('./components/ReportView');
+});
 
 beforeEach(() => {
   apiMock.analyzeStockStream.mockReset();
@@ -464,7 +469,7 @@ describe('App —— 分析的进行、取消与重试', () => {
     okStream();
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
-    await waitFor(() => expect(document.title).toContain('贵州茅台(600519)'));
+    await waitFor(() => expect(document.title).toContain('贵州茅台(600519)'), { timeout: 4000 });
   });
 });
 
@@ -473,9 +478,10 @@ describe('App —— 报告导出与历史回看', () => {
     okStream();
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
-    await screen.findByRole('button', { name: '导出报告' });
+    // 报告视图为懒加载 chunk，并行测试高负载下首次解析偶发超过 Testing Library 默认 1s 超时
+    const exportBtn = await screen.findByRole('button', { name: '导出报告' }, { timeout: 4000 });
 
-    fireEvent.click(screen.getByRole('button', { name: '导出报告' }));
+    fireEvent.click(exportBtn);
     expect(exportMock.generateReportMarkdown).toHaveBeenCalled();
     expect(exportMock.downloadMarkdown).toHaveBeenCalledWith(
       '贵州茅台(600519)_研究报告.md',
@@ -492,7 +498,7 @@ describe('App —— 报告导出与历史回看', () => {
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
     // 空 stock_pool 不渲染报告区：空态仍在，导出入口不存在
-    await waitFor(() => expect(screen.queryByText('取消分析')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('取消分析')).toBeNull(), { timeout: 4000 });
     expect(screen.queryByRole('button', { name: '导出报告' })).toBeNull();
     expect(exportMock.downloadMarkdown).not.toHaveBeenCalled();
   });
@@ -504,16 +510,16 @@ describe('App —— 报告导出与历史回看', () => {
     });
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
-    fireEvent.click(await screen.findByRole('button', { name: '导出报告' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出报告' }, { timeout: 4000 }));
     expect(toastMock.showToast).toHaveBeenCalledWith('导出失败，请重试', 'error');
   });
 
   it('从历史回看：恢复结果、标记为历史快照并切回深度研究页', async () => {
     render(<App />);
     fireEvent.click(screen.getByRole('tab', { name: '历史' }));
-    fireEvent.click(await screen.findByTestId('open-history'));
+    fireEvent.click(await screen.findByTestId('open-history', undefined, { timeout: 4000 }));
 
-    expect(await screen.findByText(/正在查看/)).toBeInTheDocument();
+    expect(await screen.findByText(/正在查看/, undefined, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.getByText('历史快照')).toBeInTheDocument();
     expect(screen.getByText('贵州茅台')).toBeInTheDocument();
     expect(screen.getAllByRole('tab', { selected: true })[0].textContent).toBe('深度研究');
@@ -522,12 +528,12 @@ describe('App —— 报告导出与历史回看', () => {
   it('发起新分析即退出历史快照模式', async () => {
     render(<App />);
     fireEvent.click(screen.getByRole('tab', { name: '历史' }));
-    fireEvent.click(await screen.findByTestId('open-history'));
-    await screen.findByText('历史快照');
+    fireEvent.click(await screen.findByTestId('open-history', undefined, { timeout: 4000 }));
+    await screen.findByText('历史快照', undefined, { timeout: 4000 });
 
     okStream();
     fireEvent.click(screen.getByText('发起分析'));
-    await waitFor(() => expect(screen.queryByText('历史快照')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('历史快照')).toBeNull(), { timeout: 4000 });
   });
 
   it('渲染数据来源表：未标注覆盖范围时用占位符而不是空白', async () => {
@@ -543,7 +549,9 @@ describe('App —— 报告导出与历史回看', () => {
     });
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
-    expect(await screen.findByText('数据来源与覆盖范围')).toBeInTheDocument();
+    expect(
+      await screen.findByText('数据来源与覆盖范围', undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
     expect(screen.getByText('东方财富')).toBeInTheDocument();
     expect(screen.getByText('—')).toBeInTheDocument();
     expect(screen.getByText('90%')).toBeInTheDocument();
@@ -637,11 +645,12 @@ describe('App —— 滚动行为', () => {
     stubSectionRects('valuation');
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
-    await screen.findByText('贵州茅台');
+    await screen.findByText('贵州茅台', undefined, { timeout: 4000 });
 
     fireEvent.scroll(window);
-    await waitFor(() =>
-      expect(screen.getByRole('link', { name: '估值分析' })).toHaveClass('active'),
+    await waitFor(
+      () => expect(screen.getByRole('link', { name: '估值分析' })).toHaveClass('active'),
+      { timeout: 4000 },
     );
   });
 
@@ -650,7 +659,7 @@ describe('App —— 滚动行为', () => {
     stubSectionRects('followup');
     render(<App />);
     fireEvent.click(screen.getByText('发起分析'));
-    await screen.findByText('贵州茅台');
+    await screen.findByText('贵州茅台', undefined, { timeout: 4000 });
 
     fireEvent.click(screen.getByRole('tab', { name: '今日' }));
     fireEvent.scroll(window);

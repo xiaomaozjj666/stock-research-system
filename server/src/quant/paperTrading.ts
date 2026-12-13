@@ -31,22 +31,50 @@ const DEFAULTS = {
   commissionRate: 0.0003, // 佣金率：万三
   minCommission: 5, // 单笔最低佣金（元）：与 costModel A_SHARE_COST_MODEL.minCost 一致
   stampDutyRate: 0.0005, // 卖出印花税：万5（2023-08-28 起，与 costModel A_SHARE_COST_MODEL 一致）
-  limitPct: 0.1, // 主板涨跌停幅度：±10%（创业板/科创板固定 ±20%，见 limitPctForCode）
+  transferFeeRate: 0, // 双边过户费率：默认 0 保持历史行为；真实 A 股可传 A_SHARE_TRANSFER_FEE_RATE (0.00001)
+  limitPct: 0.1, // 主板涨跌停幅度：±10%（创业板/科创板固定 ±20%，北交所 ±30%，主板 ST ±5%）
 };
 
 /**
- * M2：按代码前缀取该板块的涨跌停幅度。
- * - 创业板（300/301）与科创板（688/689）±20%（注册制硬规则，优先于可配置的主板幅度）；
- * - 北交所（43/83/87/88/92 开头，与 A_SHARE_PREFIX_RE 的板块前缀一致）±30%；
- * - 其余（主板等）用账户配置的 limitPct（默认 ±10%）。
- * 已知限制：ST ±5% 需要证券名称才能判定，而 PaperAccount 的订单/收盘价通道只有
- * 代码（closePrices: Map<code, number>），拿不到名称——ST 判定暂不实现，
- * ST 股按其上市板块幅度（主板 ±10%）处理，待上游接入名称数据后补充。
+ * M2：按代码前缀与可选 ST 标记取该板块的涨跌停幅度（回测引擎与模拟盘共用单一真源）。
+ * - 创业板（300/301）与科创板（688/689）±20%（注册制硬规则，含 ST 仍 ±20%）；
+ * - 北交所 / 股转系统（920/92/8/4 开头）±30%；
+ * - 主板 ST / *ST（isSt=true）±5%；
+ * - 其余主板用账户/策略配置的 basePct（默认 ±10%）。
  */
-export function limitPctForCode(code: string, basePct: number): number {
-  if (/^(300|301|688|689)/.test(code)) return 0.2;
-  if (/^(43|83|87|88|92)/.test(code)) return 0.3;
+export function limitPctForCode(code: string, basePct: number, isSt = false): number {
+  const normalized = String(code ?? '').trim();
+  if (/^(300|301|688|689)/.test(normalized)) return 0.2;
+  if (/^(920|92|8|4)/.test(normalized)) return 0.3;
+  if (isSt) return 0.05;
   return basePct;
+}
+
+/**
+ * 计算 A 股精确分位四舍五入涨跌停价（回测引擎与模拟盘共用单一真源）。
+ *
+ * 使用整数分（cent）与整数基点（bps）精确四舍五入（half-up），规避 IEEE-754 浮点误差：
+ * 例如 prevClose = 1.15、±10% 时，浮点 `Math.round(1.15 * 1.1 * 100) / 100` 会因
+ * `1.15 * 1.1 * 100 = 126.49999999999999` 误得 1.26（跌停误得 1.03），而精确分位算术
+ * 恒得 1.27 / 1.04，与交易所规则一致。
+ */
+export function computeAShareLimitPrices(
+  prevClose: number,
+  code: string,
+  opts: { basePct?: number; isSt?: boolean } = {},
+): { limitPct: number; limitUpPrice: number; limitDownPrice: number } {
+  const limitPct = limitPctForCode(code, opts.basePct ?? 0.1, opts.isSt === true);
+  const prevCents = Math.round(prevClose * 100);
+  const limitBps = Math.round(limitPct * 10_000);
+  const limitUpCents = Math.floor((prevCents * (10_000 + limitBps) + 5_000) / 10_000);
+  const limitDownCents = Math.floor(
+    (Math.max(0, prevCents * (10_000 - limitBps)) + 5_000) / 10_000,
+  );
+  return {
+    limitPct,
+    limitUpPrice: limitUpCents / 100,
+    limitDownPrice: limitDownCents / 100,
+  };
 }
 
 // 默认持久化文件（测试可通过构造参数或 PAPER_TRADING_FILE 重定向）
@@ -75,6 +103,7 @@ export interface PaperOrder {
   filledQuantity?: number;
   commission?: number;
   stampDuty?: number; // 仅卖出产生
+  transferFee?: number; // 中国结算双边过户费（启用 transferFeeRate 时记录）
   rejectReason?: string;
 }
 
@@ -145,7 +174,9 @@ export interface PaperTradingOptions {
   /** 单笔最低佣金（元），默认 5（与 A_SHARE_COST_MODEL.minCost 对齐）；传 0 关闭 */
   minCommission?: number;
   stampDutyRate?: number; // 卖出印花税率，默认 0.05%（万5，2023-08-28 起）
-  limitPct?: number; // 主板涨跌停幅度，默认 0.1（创业板/科创板固定 0.2，不受此配置影响）
+  /** 中国结算双边过户费率（单独计收、不并入最低 5 元佣金门槛）；默认 0，可传 A_SHARE_TRANSFER_FEE_RATE (0.00001) */
+  transferFeeRate?: number;
+  limitPct?: number; // 主板涨跌停幅度，默认 0.1（创业板/科创板固定 0.2，北交所 0.3，主板 ST 0.05）
   initialDate?: string; // 初始交易日 YYYY-MM-DD
   autoSave?: boolean; // 每次 settleDay 后自动落盘（默认 false）
 }
@@ -205,13 +236,20 @@ export function calculateExecutionCosts(
   stampDutyRate: number,
   /** 单笔最低佣金（元），默认 0——调用方按自身口径传入（模拟盘与 A_SHARE_COST_MODEL 对齐为 5） */
   minCommission = 0,
-): { cashFlow: number; commission: number; stampDuty: number } {
-  const commission = Math.max(round2(quantity * price * commissionRate), minCommission);
-  const stampDuty = side === 'sell' ? round2(quantity * price * stampDutyRate) : 0;
+  /** 双边过户费率（默认 0；A 股真实费率 0.01‰ = 0.00001，单独计收不并入最低佣金门槛） */
+  transferFeeRate = 0,
+): { cashFlow: number; commission: number; stampDuty: number; transferFee: number } {
+  const gross = quantity * price;
+  const commission = Math.max(round2(gross * commissionRate), minCommission);
+  const stampDuty = side === 'sell' ? round2(gross * stampDutyRate) : 0;
+  const transferFee = transferFeeRate > 0 ? round2(gross * transferFeeRate) : 0;
   return {
-    cashFlow: round2(quantity * price + (side === 'buy' ? commission : -commission - stampDuty)),
+    cashFlow: round2(
+      gross + (side === 'buy' ? commission + transferFee : -commission - stampDuty - transferFee),
+    ),
     commission,
     stampDuty,
+    transferFee,
   };
 }
 
@@ -277,6 +315,7 @@ export class PaperAccount {
     commissionRate: number;
     minCommission: number;
     stampDutyRate: number;
+    transferFeeRate: number;
     limitPct: number;
     autoSave: boolean;
   };
@@ -300,6 +339,12 @@ export class PaperAccount {
       commissionRate: options.commissionRate ?? DEFAULTS.commissionRate,
       minCommission: options.minCommission ?? DEFAULTS.minCommission,
       stampDutyRate: options.stampDutyRate ?? DEFAULTS.stampDutyRate,
+      transferFeeRate:
+        options.transferFeeRate !== undefined &&
+        Number.isFinite(options.transferFeeRate) &&
+        options.transferFeeRate > 0
+          ? options.transferFeeRate
+          : DEFAULTS.transferFeeRate,
       limitPct: options.limitPct ?? DEFAULTS.limitPct,
       autoSave: options.autoSave ?? false,
     };
@@ -383,8 +428,13 @@ export class PaperAccount {
    * 日终结算：按收盘价撮合当日所有挂单，追加当日净值，更新昨收。
    * @param closePrices 当日收盘价（缺省的代码视为停牌 → 拒单）
    * @param prevClosePrices 前收盘价（涨跌停判断用）；缺省回退到引擎内部记录
+   * @param stCodes 可选 ST / *ST 代码集合（主板 ST 涨跌停收窄至 ±5%，与回测引擎同口径）
    */
-  settleDay(closePrices: Map<string, number>, prevClosePrices?: Map<string, number>): void {
+  settleDay(
+    closePrices: Map<string, number>,
+    prevClosePrices?: Map<string, number>,
+    stCodes?: ReadonlySet<string>,
+  ): void {
     const date = this.requireDate();
     const lastSettledDate = this.equityHistory.at(-1)?.date;
     // 结算以「交易日」为单位幂等：同一交易日重复调用（客户端重试/重复点击/更早日期
@@ -401,11 +451,13 @@ export class PaperAccount {
       }
       const prevClose = prevClosePrices?.get(order.code) ?? this.lastClose.get(order.code);
 
-      // 涨跌停拒单：涨停拒买、跌停拒卖（幅度按板块区分：创业板/科创板 ±20%，主板按配置，见 limitPctForCode）
+      // 涨跌停拒单：涨停拒买、跌停拒卖（与回测引擎共用 computeAShareLimitPrices 单一真源）
       if (prevClose !== undefined && prevClose > 0) {
-        const limitPct = limitPctForCode(order.code, this.opts.limitPct);
-        const limitUp = Math.round(prevClose * (1 + limitPct) * 100) / 100;
-        const limitDown = Math.round(prevClose * (1 - limitPct) * 100) / 100;
+        const { limitUpPrice: limitUp, limitDownPrice: limitDown } = computeAShareLimitPrices(
+          prevClose,
+          order.code,
+          { basePct: this.opts.limitPct, isSt: stCodes?.has(order.code) === true },
+        );
         if (order.side === 'buy' && close >= limitUp - 1e-9) {
           this.rejectAt(order, '涨停拒买：收盘价触及涨停');
           continue;
@@ -434,8 +486,9 @@ export class PaperAccount {
         this.opts.commissionRate,
         this.opts.stampDutyRate,
         this.opts.minCommission,
+        this.opts.transferFeeRate,
       );
-      const { commission, stampDuty } = costs;
+      const { commission, stampDuty, transferFee } = costs;
 
       if (order.side === 'buy') {
         const cost = costs.cashFlow;
@@ -448,7 +501,8 @@ export class PaperAccount {
         if (pos) {
           const newQty = pos.quantity + order.quantity;
           pos.avgCost = round2(
-            (pos.quantity * pos.avgCost + order.quantity * fprice + commission) / newQty,
+            (pos.quantity * pos.avgCost + order.quantity * fprice + commission + transferFee) /
+              newQty,
           );
           pos.quantity = newQty;
           pos.buyDate = date;
@@ -456,7 +510,7 @@ export class PaperAccount {
           this.positions.set(order.code, {
             code: order.code,
             quantity: order.quantity,
-            avgCost: round2((order.quantity * fprice + commission) / order.quantity),
+            avgCost: round2((order.quantity * fprice + commission + transferFee) / order.quantity),
             buyDate: date,
           });
         }
@@ -466,6 +520,7 @@ export class PaperAccount {
           fillPrice: fprice,
           filledQuantity: order.quantity,
           commission,
+          ...(transferFee > 0 ? { transferFee } : {}),
         });
       } else {
         // 卖出：成交时复核持仓（防多笔卖单同日集中成交导致超卖）
@@ -492,6 +547,7 @@ export class PaperAccount {
           filledQuantity: order.quantity,
           commission,
           stampDuty,
+          ...(transferFee > 0 ? { transferFee } : {}),
         });
       }
     }
@@ -603,6 +659,7 @@ export class PaperAccount {
         // 回落到默认 5 元，成交成本与配置不符，且没有任何提示。
         minCommission: this.opts.minCommission,
         stampDutyRate: this.opts.stampDutyRate,
+        ...(this.opts.transferFeeRate > 0 ? { transferFeeRate: this.opts.transferFeeRate } : {}),
         limitPct: this.opts.limitPct,
       },
       positions: Object.fromEntries(this.positions),
@@ -647,6 +704,7 @@ export class PaperAccount {
       commissionRate: data.options?.commissionRate,
       minCommission: data.options?.minCommission,
       stampDutyRate: data.options?.stampDutyRate,
+      transferFeeRate: data.options?.transferFeeRate,
       limitPct: data.options?.limitPct,
       initialDate: data.currentDate ?? undefined,
     });

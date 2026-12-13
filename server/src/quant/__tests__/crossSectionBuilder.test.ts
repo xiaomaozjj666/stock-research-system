@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { buildCrossSectionPanel, type StockPanelInput } from '../crossSectionBuilder.js';
-import { evaluateFactor } from '../factorEvaluation.js';
+import { computeForwardReturn, evaluateFactor } from '../factorEvaluation.js';
 import type { OHLCVData } from '../types.js';
 import type { QuarterlySeries } from '../../services/quarterlyFinancials.js';
 
@@ -265,5 +265,96 @@ describe('buildCrossSectionPanel — 两融因子（PIT + T+1 披露延迟）', 
     expect(obs?.value).toBeCloseTo(2 + 19 * 0.01, 10);
     // 末根 bar（窗口尾部无远期收益）与任何日期 ≥ 自身行的「当日值」都不出现
     expect(dates.has(bars[bars.length - 1].date)).toBe(false);
+  });
+});
+
+describe('entryPriceMode: next_open（次日开盘建仓远期收益，消除 t 日收盘成交前视）', () => {
+  /** 生成 open 与 close 存在明确跳空差异的 K 线序列 */
+  function gappedBars(n: number): OHLCVData[] {
+    const out: OHLCVData[] = [];
+    const base = new Date('2024-01-01').getTime();
+    let close = 100;
+    for (let i = 0; i < n; i += 1) {
+      const open = Number((close * (1 + (i % 2 === 0 ? 0.015 : -0.01))).toFixed(2));
+      close = Number((open * (1 + 0.002 + 0.008 * Math.sin(i / 5))).toFixed(2));
+      out.push({
+        date: new Date(base + i * 86_400_000).toISOString().slice(0, 10),
+        open,
+        high: Math.max(open, close) * 1.01,
+        low: Math.min(open, close) * 0.99,
+        close,
+        volume: 1_000_000,
+      });
+    }
+    return out;
+  }
+
+  it('computeForwardReturn：close 口径按 t 收盘→t+h 收盘，next_open 口径按 t+1 开盘→t+1+h 收盘', () => {
+    const bars = gappedBars(15);
+    expect(computeForwardReturn(bars, 2, 5, 'close')).toBeCloseTo(
+      bars[7].close / bars[2].close - 1,
+      12,
+    );
+    expect(computeForwardReturn(bars, 2, 5, 'next_open')).toBeCloseTo(
+      bars[8].close / bars[3].open - 1,
+      12,
+    );
+    // 尾部越界边界：index=9, h=5 时 close 有 bar[14]，但 next_open 需要 bar[15] → null
+    expect(computeForwardReturn(bars, 9, 5, 'close')).not.toBeNull();
+    expect(computeForwardReturn(bars, 9, 5, 'next_open')).toBeNull();
+    // 非法索引/持有期返回 null
+    expect(computeForwardReturn(bars, -1, 5, 'next_open')).toBeNull();
+    expect(computeForwardReturn(bars, 0, 0, 'next_open')).toBeNull();
+  });
+
+  it('buildCrossSectionPanel 支持 entryPriceMode="next_open"，量价/基本面/两融三族一致切换且默认不变', () => {
+    const bars = gappedBars(N_BARS);
+    const marginRows = bars.map((b, i) => ({
+      date: b.date,
+      balance: 1000 + i,
+      balancePct: 2 + i * 0.01,
+      netBuy: i,
+    }));
+    const quarterly: QuarterlySeries = {
+      code: '600519',
+      source: 'eastmoney_f10',
+      reports: [
+        {
+          reportDate: '2023-12-31',
+          noticeDate: '2024-01-10',
+          revenue: 100,
+          netProfit: 20,
+          roe: 15,
+          grossMargin: 50,
+          debtRatio: 30,
+          revenueYoY: 10,
+          netProfitYoY: 10,
+        },
+      ],
+    };
+    const input: StockPanelInput[] = [{ code: '600519', bars, quarterly, margin: marginRows }];
+
+    const closePanel = buildCrossSectionPanel(input, HORIZONS);
+    const nextOpenPanel = buildCrossSectionPanel(input, HORIZONS, undefined, {
+      entryPriceMode: 'next_open',
+    });
+
+    // 量价因子：验证 next_open 与 close 返回不同且精确等于 bars[i+1+21].close / bars[i+1].open - 1
+    const pvNext = nextOpenPanel.priceVolume.volatility_1m[0];
+    const pvIdx = bars.findIndex((b) => b.date === pvNext.date);
+    expect(pvNext.returns[21]).toBeCloseTo(bars[pvIdx + 22].close / bars[pvIdx + 1].open - 1, 12);
+    const pvCloseSameDate = closePanel.priceVolume.volatility_1m.find(
+      (o) => o.date === pvNext.date,
+    )!;
+    expect(pvNext.returns[21]).not.toBeCloseTo(pvCloseSameDate.returns[21], 6);
+
+    // 基本面因子（PIT）与两融因子同步采用 next_open 口径
+    const fundNext = nextOpenPanel.fundamental.cs_roe[0];
+    const fIdx = bars.findIndex((b) => b.date === fundNext.date);
+    expect(fundNext.returns[21]).toBeCloseTo(bars[fIdx + 22].close / bars[fIdx + 1].open - 1, 12);
+
+    const mgNext = nextOpenPanel.margin.mg_balance_pct[0];
+    const mIdx = bars.findIndex((b) => b.date === mgNext.date);
+    expect(mgNext.returns[21]).toBeCloseTo(bars[mIdx + 22].close / bars[mIdx + 1].open - 1, 12);
   });
 });

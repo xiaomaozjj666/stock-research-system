@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../utils/logger.js';
-import { runBacktest } from '../backtestEngine.js';
-import { makeCostModel } from '../costModel.js';
+import { computeAShareLimitPrices, runBacktest } from '../backtestEngine.js';
+import { A_SHARE_FULL_COST_MODEL, makeCostModel } from '../costModel.js';
 import type { OHLCVData, StrategyConfig } from '../types.js';
 
 /**
@@ -306,5 +306,103 @@ describe('涨跌停可成交性（与 paperTrading 涨跌停拒单同一套规�
       '跌停开盘拒卖，信号失效',
       expect.objectContaining({ date: bars[3].date, limitDown: 8.1 }),
     );
+  });
+
+  it('精确整数分涨跌停价：规避 IEEE-754 浮点舍入误差并覆盖主板/双创/北交所/ST 板块', () => {
+    // IEEE-754 经典陷阱：1.15 × 1.1 × 100 = 126.49999999999999，浮点误得 1.26/1.03，精确分位恒为 1.27/1.04
+    expect(computeAShareLimitPrices(1.15, '600519')).toEqual({
+      limitPct: 0.1,
+      limitUpPrice: 1.27,
+      limitDownPrice: 1.04,
+    });
+    // 全量扫描 [1.00 .. 20.00 step 0.05]（381 档），逐档验证与精确整数四舍五入零误差
+    for (let cents = 100; cents <= 2000; cents += 5) {
+      const p = cents / 100;
+      const res = computeAShareLimitPrices(p, '600519');
+      const expectedUp = Math.floor((cents * 11_000 + 5_000) / 10_000) / 100;
+      const expectedDown = Math.floor((cents * 9_000 + 5_000) / 10_000) / 100;
+      expect(res.limitUpPrice).toBe(expectedUp);
+      expect(res.limitDownPrice).toBe(expectedDown);
+    }
+    // 科创板/创业板 ±20%（含 ST 仍 ±20%）
+    expect(computeAShareLimitPrices(10, '688001')).toEqual({
+      limitPct: 0.2,
+      limitUpPrice: 12,
+      limitDownPrice: 8,
+    });
+    expect(computeAShareLimitPrices(10, '301001', { isSt: true })).toEqual({
+      limitPct: 0.2,
+      limitUpPrice: 12,
+      limitDownPrice: 8,
+    });
+    // 北交所 8 / 4 / 920 ±30%
+    expect(computeAShareLimitPrices(10, '820001')).toEqual({
+      limitPct: 0.3,
+      limitUpPrice: 13,
+      limitDownPrice: 7,
+    });
+    expect(computeAShareLimitPrices(10, '400001')).toEqual({
+      limitPct: 0.3,
+      limitUpPrice: 13,
+      limitDownPrice: 7,
+    });
+    expect(computeAShareLimitPrices(10, '920001')).toEqual({
+      limitPct: 0.3,
+      limitUpPrice: 13,
+      limitDownPrice: 7,
+    });
+    // 主板 ST ±5%（含 IEEE-754 边界 10.10 → 10.61 / 9.60）
+    expect(computeAShareLimitPrices(10.1, '600519', { isSt: true })).toEqual({
+      limitPct: 0.05,
+      limitUpPrice: 10.61,
+      limitDownPrice: 9.6,
+    });
+  });
+
+  it('主板 ST（isSt=true）按 ±5% 精确涨停开盘拒买，且全口径过户费不击穿现金', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockReturnValue(undefined);
+    const base = new Date('2025-01-01').getTime();
+    // bar0=10 → bar1=10.10（+1% 触发动量买）→ bar2 开盘 10.61 = ST 精确 +5% 涨停价 → 拒买
+    const bars: OHLCVData[] = [
+      {
+        date: new Date(base).toISOString().slice(0, 10),
+        open: 10,
+        high: 10,
+        low: 10,
+        close: 10,
+        volume: 1000,
+      },
+      {
+        date: new Date(base + 86400000).toISOString().slice(0, 10),
+        open: 10,
+        high: 10.1,
+        low: 10,
+        close: 10.1,
+        volume: 1000,
+      },
+      {
+        date: new Date(base + 2 * 86400000).toISOString().slice(0, 10),
+        open: 10.61,
+        high: 10.61,
+        low: 10.5,
+        close: 10.61,
+        volume: 1000,
+      },
+    ];
+    const stRes = runBacktest(bars, momentumCfg({ isSt: true }));
+    expect(stRes.trades).toHaveLength(0);
+    expect(warnSpy).toHaveBeenCalledWith(
+      '涨停开盘拒买，信号失效',
+      expect.objectContaining({ limitUp: 10.61 }),
+    );
+    // 非 ST 同行情下 +5% 未触 ±10% 涨停，正常成交且 A_SHARE_FULL_COST_MODEL 计入过户费
+    const normalRes = runBacktest(
+      bars,
+      momentumCfg({ initialCapital: 20000 }),
+      A_SHARE_FULL_COST_MODEL,
+    );
+    expect(normalRes.trades).toHaveLength(1);
+    const equityEst = (normalRes.equityCurve[2].value / 100) * 20000;
+    expect(equityEst - normalRes.trades[0].shares * 10.61).toBeGreaterThanOrEqual(-0.5);
   });
 });

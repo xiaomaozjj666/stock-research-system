@@ -33,6 +33,10 @@ export const quantSchemas = {
         enum: ['a_share'],
         description: 'a_share=真实 A 股费率；未设则按 commission/slippage 对称建模',
       },
+      isSt: {
+        type: 'boolean',
+        description: '是否为 ST / *ST 股（主板涨跌停收窄至 ±5%，注册制科创/创业板仍 ±20%）',
+      },
       newsOverlay: {
         type: 'object',
         description: '新闻情绪叠加层；与 factorOverlay 取较小值（AND 语义）',
@@ -520,8 +524,76 @@ export const quantSchemas = {
           required: ['start', 'trough', 'recovery', 'depthPct', 'durationDays'],
         },
       },
+      monteCarlo: {
+        $ref: '#/components/schemas/MonteCarloRobustness',
+        description: '块自助抽样蒙特卡洛路径稳健性评估（有效日收益 ≥ 20 天时自动计算）',
+      },
     },
     required: ['ratios', 'underwater', 'rollingSharpe', 'monthlyReturns', 'topDrawdowns'],
+  },
+
+  /** 块自助抽样蒙特卡洛路径稳健性评估（Moving Block Bootstrap Monte Carlo） */
+  MonteCarloRobustness: {
+    type: 'object',
+    properties: {
+      iterations: { type: 'integer', description: '模拟路径数（默认 500）' },
+      blockSize: { type: 'integer', description: '移动块长度（交易日）' },
+      seed: { type: 'integer', description: '确定性 Mulberry32 PRNG 种子' },
+      sampleDays: { type: 'integer', description: '参与抽样的有效日收益天数' },
+      terminalReturn: {
+        type: 'object',
+        description: '终值收益率（%）分位数分布',
+        properties: {
+          p5: { type: 'number' },
+          p25: { type: 'number' },
+          p50: { type: 'number' },
+          p75: { type: 'number' },
+          p95: { type: 'number' },
+          mean: { type: 'number' },
+        },
+        required: ['p5', 'p25', 'p50', 'p75', 'p95', 'mean'],
+      },
+      maxDrawdown: {
+        type: 'object',
+        description: '最大回撤（%，非负）分位数分布',
+        properties: {
+          p5: { type: 'number' },
+          p25: { type: 'number' },
+          p50: { type: 'number' },
+          p75: { type: 'number' },
+          p95: { type: 'number' },
+        },
+        required: ['p5', 'p25', 'p50', 'p75', 'p95'],
+      },
+      probPositive: { type: 'number', description: '终值收益 > 0 的路径概率 ∈ [0,1]' },
+      probDrawdownOver20: { type: 'number', description: '最大回撤 > 20% 的路径概率 ∈ [0,1]' },
+      probDrawdownOver30: { type: 'number', description: '最大回撤 > 30% 的路径概率 ∈ [0,1]' },
+      robustnessGrade: {
+        type: 'string',
+        enum: ['A', 'B', 'C', 'D', 'F'],
+        description: '综合稳健性等级（A 最优 → F 不可信）',
+      },
+      gradeReasons: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '评级依据与风险提示列表',
+      },
+      summary: { type: 'string', description: '一句话中文摘要' },
+    },
+    required: [
+      'iterations',
+      'blockSize',
+      'seed',
+      'sampleDays',
+      'terminalReturn',
+      'maxDrawdown',
+      'probPositive',
+      'probDrawdownOver20',
+      'probDrawdownOver30',
+      'robustnessGrade',
+      'gradeReasons',
+      'summary',
+    ],
   },
 
   /**
@@ -1846,6 +1918,17 @@ export const quantSchemas = {
         items: { $ref: '#/components/schemas/AutoResearchHypothesis' },
       },
       parameterGrid: { $ref: '#/components/schemas/AutoResearchParameterGrid' },
+      holdoutRatio: {
+        type: 'number',
+        minimum: 0,
+        maximum: 0.5,
+        description: '可选：封存留出盲测尾部比例 ∈ (0, 0.5]',
+      },
+      holdoutBars: {
+        type: 'integer',
+        minimum: 0,
+        description: '可选：封存留出盲测固定尾部根数（优先级高于 holdoutRatio）',
+      },
     },
     required: ['name', 'objective', 'mode', 'budget', 'gates', 'hypotheses'],
   },
@@ -1941,6 +2024,11 @@ export const quantSchemas = {
         type: 'integer',
         description: '截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N',
       },
+      robustnessGrade: {
+        type: ['string', 'null'],
+        enum: ['A', 'B', 'C', 'D', 'F', null],
+        description: '蒙特卡洛路径稳健性评级（仅在最终胜出者且样本充足时附带）',
+      },
     },
     required: [
       'iteration',
@@ -1951,6 +2039,56 @@ export const quantSchemas = {
       'failedGates',
       'reason',
       'durationMs',
+    ],
+  },
+
+  /** 封存留出盲测一次性评估结果（开发阶段全程不可见，仅对最终胜出者一次性盲测） */
+  AutoResearchHoldoutEvaluation: {
+    type: 'object',
+    properties: {
+      sharpe: { type: 'number', description: '留出窗口年化夏普比率' },
+      totalReturn: { type: 'number', description: '留出窗口总收益率 %' },
+      maxDrawdown: { type: 'number', description: '留出窗口最大回撤 %（非负）' },
+      winRate: { type: 'number', description: '留出窗口胜率 %' },
+      tradeCount: { type: 'integer', description: '留出窗口交易次数' },
+      startDate: { type: 'string', description: '留出窗口起始日 YYYY-MM-DD' },
+      endDate: { type: 'string', description: '留出窗口结束日 YYYY-MM-DD' },
+      barsCount: { type: 'integer', description: '留出窗口 K 线/观测数' },
+      holdoutFingerprint: {
+        type: 'string',
+        description: '留出数据段 SHA-256 指纹（用于识别跨运行重复窥视同一留出集）',
+      },
+      evaluatedOnce: {
+        type: 'boolean',
+        enum: [true],
+        description: '恒为 true：标志仅对最终胜出者执行一次性盲测',
+      },
+      passed: {
+        type: 'boolean',
+        description: '留出盲测是否通过（sharpe > 0 且 maxDrawdown ≤ gates.maxDrawdown）',
+      },
+      priorEvaluationsOnSameHoldout: {
+        type: 'integer',
+        description: '台账内针对同一 holdoutFingerprint 此前已发生的盲测次数',
+      },
+      repeatedHoldoutWarning: {
+        type: 'string',
+        description: '当 priorEvaluationsOnSameHoldout > 0 时触发的显式重复窥视告警',
+      },
+    },
+    required: [
+      'sharpe',
+      'totalReturn',
+      'maxDrawdown',
+      'winRate',
+      'tradeCount',
+      'startDate',
+      'endDate',
+      'barsCount',
+      'holdoutFingerprint',
+      'evaluatedOnce',
+      'passed',
+      'priorEvaluationsOnSameHoldout',
     ],
   },
 
@@ -1978,6 +2116,10 @@ export const quantSchemas = {
       mode: { type: 'string', enum: ['strategy', 'factor'] },
       stockCode: { type: 'string' },
       dryRun: { type: 'boolean' },
+      dryRunExcludedFromCumulativeTrials: {
+        type: 'boolean',
+        description: '演练模式（dryRun=true）下本轮试验不入账，不计入后续运行的累计试验数',
+      },
       ledgerSaved: { type: 'boolean' },
       registration: {
         $ref: '#/components/schemas/AutoResearchRegistration',
@@ -2008,11 +2150,34 @@ export const quantSchemas = {
               'no_hypotheses',
             ],
           },
+          robustnessGrade: {
+            type: ['string', 'null'],
+            enum: ['A', 'B', 'C', 'D', 'F', null],
+            description: '最终胜出者的块自助蒙特卡洛稳健性等级（A/B/C/D/F）',
+          },
         },
-        required: ['totalCandidates', 'evaluated', 'kept', 'discarded', 'durationMs', 'stopReason'],
+        required: [
+          'totalCandidates',
+          'evaluated',
+          'kept',
+          'discarded',
+          'durationMs',
+          'stopReason',
+          'robustnessGrade',
+        ],
       },
       cscv: {
         oneOf: [{ $ref: '#/components/schemas/AutoResearchCscvSummary' }, { type: 'null' }],
+      },
+      monteCarlo: {
+        oneOf: [{ $ref: '#/components/schemas/MonteCarloRobustness' }, { type: 'null' }],
+        description:
+          '最终胜出者的块自助蒙特卡洛路径稳健性评估（无胜出者或收益序列 < 20 日时为 null）',
+      },
+      holdoutEvaluation: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchHoldoutEvaluation' }, { type: 'null' }],
+        description:
+          '封存留出盲测一次性评估结果（未配置留出、dryRun=true 封存保护或无胜出者时为 null）',
       },
       markdownReport: { type: 'string', description: '本次运行的可复现 Markdown 实验报告' },
     },
@@ -2023,12 +2188,15 @@ export const quantSchemas = {
       'mode',
       'stockCode',
       'dryRun',
+      'dryRunExcludedFromCumulativeTrials',
       'ledgerSaved',
       'registration',
       'incumbent',
       'iterations',
       'summary',
       'cscv',
+      'monteCarlo',
+      'holdoutEvaluation',
       'markdownReport',
     ],
   },
@@ -2129,11 +2297,21 @@ export const quantSchemas = {
               'no_hypotheses',
             ],
           },
+          robustnessGrade: {
+            type: ['string', 'null'],
+            enum: ['A', 'B', 'C', 'D', 'F', null],
+          },
         },
         required: ['totalCandidates', 'evaluated', 'kept', 'discarded', 'durationMs', 'stopReason'],
       },
       cscv: {
         oneOf: [{ $ref: '#/components/schemas/AutoResearchCscvSummary' }, { type: 'null' }],
+      },
+      monteCarlo: {
+        oneOf: [{ $ref: '#/components/schemas/MonteCarloRobustness' }, { type: 'null' }],
+      },
+      holdoutEvaluation: {
+        oneOf: [{ $ref: '#/components/schemas/AutoResearchHoldoutEvaluation' }, { type: 'null' }],
       },
     },
     required: [

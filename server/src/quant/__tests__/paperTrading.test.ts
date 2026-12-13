@@ -2,7 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PaperAccount, paperMaxOrders, paperMaxEquityPoints } from '../paperTrading.js';
+import {
+  computeAShareLimitPrices,
+  PaperAccount,
+  paperMaxOrders,
+  paperMaxEquityPoints,
+} from '../paperTrading.js';
+import { A_SHARE_TRANSFER_FEE_RATE } from '../costModel.js';
 import type { PlaceOrderInput } from '../paperTrading.js';
 
 /** 构造一个初始资金 10 万、交易日 2025-01-02 的账户 */
@@ -510,5 +516,67 @@ describe('PaperAccount 容量上限与截断安全的绩效统计', () => {
     } finally {
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
     }
+  });
+});
+
+describe('PaperAccount 与回测引擎口径对齐（过户费 + 精确整数分涨跌停 + ST ±5%）', () => {
+  it('启用 transferFeeRate 后双边计收过户费、入 avgCost、且持久化 round-trip 保持', () => {
+    const tmpFile = path.join(
+      os.tmpdir(),
+      `paper-transfer-fee-${Date.now()}-${Math.floor(Math.random() * 1e6)}.json`,
+    );
+    try {
+      const acct = new PaperAccount(200_000, {
+        filePath: tmpFile,
+        transferFeeRate: A_SHARE_TRANSFER_FEE_RATE,
+      });
+      acct.setCurrentDate('2025-01-02');
+      // 1000 股 × 100 元 = 100,000 元；佣金 30 元，过户费 = 100000 × 0.00001 = 1 元
+      acct.placeOrder(order({ quantity: 1000 }));
+      acct.settleDay(closes({ '600519': 100 }));
+      expect(acct.orders[0].commission).toBeCloseTo(30, 2);
+      expect(acct.orders[0].transferFee).toBeCloseTo(1, 2);
+      expect(acct.cash).toBeCloseTo(200_000 - 100_031, 2);
+      expect(acct.positions.get('600519')!.avgCost).toBeCloseTo(100.03, 2);
+
+      // 存盘并重载后 transferFeeRate 必须保留，次日卖出照常扣双边过户费
+      acct.save();
+      const loaded = PaperAccount.load(tmpFile);
+      loaded.setCurrentDate('2025-01-03');
+      loaded.placeOrder(order({ side: 'sell', quantity: 1000 }));
+      loaded.settleDay(closes({ '600519': 100 }));
+      const sell = loaded.orders[1];
+      expect(sell.status).toBe('filled');
+      expect(sell.commission).toBeCloseTo(30, 2);
+      expect(sell.stampDuty).toBeCloseTo(50, 2);
+      expect(sell.transferFee).toBeCloseTo(1, 2);
+      // 现金 = 99969 + (100000 - 30 - 50 - 1) = 199888
+      expect(loaded.cash).toBeCloseTo(199_888, 2);
+    } finally {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    }
+  });
+
+  it('精确整数分涨跌停（1.15 → 1.27/1.04）与 ST 股 ±5% 拒单与回测引擎完全一致', () => {
+    const acct = makeAccount();
+    // 昨收 1.15 → 精确涨停价 1.27（非浮点错误 1.26），收盘 1.26 未触板应成交
+    expect(computeAShareLimitPrices(1.15, '600519').limitUpPrice).toBe(1.27);
+    acct.placeOrder(order({ quantity: 100 }));
+    acct.settleDay(closes({ '600519': 1.26 }), closes({ '600519': 1.15 }));
+    expect(acct.orders[0].status).toBe('filled');
+
+    // 收盘 1.27 触及精确涨停 → 拒买
+    acct.setCurrentDate('2025-01-03');
+    acct.placeOrder(order({ quantity: 100 }));
+    acct.settleDay(closes({ '600519': 1.27 }), closes({ '600519': 1.15 }));
+    expect(acct.orders[1].status).toBe('rejected');
+    expect(acct.orders[1].rejectReason).toContain('涨停');
+
+    // 主板 ST 股 ±5%：昨收 10.10 → 涨停价 10.61，通过 stCodes 传入即触发拒买
+    acct.setCurrentDate('2025-01-06');
+    acct.placeOrder(order({ quantity: 100 }));
+    acct.settleDay(closes({ '600519': 10.61 }), closes({ '600519': 10.1 }), new Set(['600519']));
+    expect(acct.orders[2].status).toBe('rejected');
+    expect(acct.orders[2].rejectReason).toContain('涨停');
   });
 });

@@ -33,6 +33,9 @@ export default defineConfig({
       // 写操作限流默认 10 次/分钟：E2E 会在同一分钟内连续保存设置/增删自选股，
       // 保持真实阈值会让用例顺序决定成败。只在本进程放开配额，不改变生产默认值。
       RATE_LIMIT_MAX_WRITE: '1000',
+      // E2E 设置页用例在本地 127.0.0.1 起真实 HTTP 接收端验证推送链路；
+      // 仅对 E2E 子进程放行回环目标，生产默认仍开启 SSRF 私网拦截（由单测覆盖）。
+      ALERT_WEBHOOK_ALLOW_PRIVATE: '1',
       // 数据隔离：E2E 不触碰真实自选股/模拟盘/缓存/审计日志/研究历史数据
       WATCHLIST_FILE: path.join(E2E_TMP, 'watchlist.json'),
       PAPER_TRADING_FILE: path.join(E2E_TMP, 'paperTrading.json'),

@@ -352,6 +352,78 @@
         ],
         "type": "object"
       },
+      "AutoResearchHoldoutEvaluation": {
+        "properties": {
+          "barsCount": {
+            "description": "留出窗口 K 线/观测数",
+            "type": "integer"
+          },
+          "endDate": {
+            "description": "留出窗口结束日 YYYY-MM-DD",
+            "type": "string"
+          },
+          "evaluatedOnce": {
+            "description": "恒为 true：标志仅对最终胜出者执行一次性盲测",
+            "enum": [true],
+            "type": "boolean"
+          },
+          "holdoutFingerprint": {
+            "description": "留出数据段 SHA-256 指纹（用于识别跨运行重复窥视同一留出集）",
+            "type": "string"
+          },
+          "maxDrawdown": {
+            "description": "留出窗口最大回撤 %（非负）",
+            "type": "number"
+          },
+          "passed": {
+            "description": "留出盲测是否通过（sharpe > 0 且 maxDrawdown ≤ gates.maxDrawdown）",
+            "type": "boolean"
+          },
+          "priorEvaluationsOnSameHoldout": {
+            "description": "台账内针对同一 holdoutFingerprint 此前已发生的盲测次数",
+            "type": "integer"
+          },
+          "repeatedHoldoutWarning": {
+            "description": "当 priorEvaluationsOnSameHoldout > 0 时触发的显式重复窥视告警",
+            "type": "string"
+          },
+          "sharpe": {
+            "description": "留出窗口年化夏普比率",
+            "type": "number"
+          },
+          "startDate": {
+            "description": "留出窗口起始日 YYYY-MM-DD",
+            "type": "string"
+          },
+          "totalReturn": {
+            "description": "留出窗口总收益率 %",
+            "type": "number"
+          },
+          "tradeCount": {
+            "description": "留出窗口交易次数",
+            "type": "integer"
+          },
+          "winRate": {
+            "description": "留出窗口胜率 %",
+            "type": "number"
+          }
+        },
+        "required": [
+          "sharpe",
+          "totalReturn",
+          "maxDrawdown",
+          "winRate",
+          "tradeCount",
+          "startDate",
+          "endDate",
+          "barsCount",
+          "holdoutFingerprint",
+          "evaluatedOnce",
+          "passed",
+          "priorEvaluationsOnSameHoldout"
+        ],
+        "type": "object"
+      },
       "AutoResearchHypothesis": {
         "properties": {
           "expression": {
@@ -503,6 +575,11 @@
           "reason": {
             "type": "string"
           },
+          "robustnessGrade": {
+            "description": "蒙特卡洛路径稳健性评级（仅在最终胜出者且样本充足时附带）",
+            "enum": ["A", "B", "C", "D", "F", null],
+            "type": ["string", "null"]
+          },
           "trialsSoFar": {
             "description": "截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N",
             "type": "integer"
@@ -624,6 +701,17 @@
           "gates": {
             "$ref": "#/components/schemas/AutoResearchGates"
           },
+          "holdoutBars": {
+            "description": "可选：封存留出盲测固定尾部根数（优先级高于 holdoutRatio）",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "holdoutRatio": {
+            "description": "可选：封存留出盲测尾部比例 ∈ (0, 0.5]",
+            "maximum": 0.5,
+            "minimum": 0,
+            "type": "number"
+          },
           "hypotheses": {
             "items": {
               "$ref": "#/components/schemas/AutoResearchHypothesis"
@@ -728,6 +816,16 @@
           "gates": {
             "$ref": "#/components/schemas/AutoResearchGates"
           },
+          "holdoutEvaluation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchHoldoutEvaluation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -750,6 +848,16 @@
           "mode": {
             "enum": ["strategy", "factor"],
             "type": "string"
+          },
+          "monteCarlo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MonteCarloRobustness"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "objective": {
             "enum": ["sharpe", "ic_ir", "calmar", "composite"],
@@ -785,6 +893,10 @@
               },
               "kept": {
                 "type": "integer"
+              },
+              "robustnessGrade": {
+                "enum": ["A", "B", "C", "D", "F", null],
+                "type": ["string", "null"]
               },
               "stopReason": {
                 "enum": [
@@ -844,6 +956,21 @@
           "dryRun": {
             "type": "boolean"
           },
+          "dryRunExcludedFromCumulativeTrials": {
+            "description": "演练模式（dryRun=true）下本轮试验不入账，不计入后续运行的累计试验数",
+            "type": "boolean"
+          },
+          "holdoutEvaluation": {
+            "description": "封存留出盲测一次性评估结果（未配置留出、dryRun=true 封存保护或无胜出者时为 null）",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoResearchHoldoutEvaluation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "incumbent": {
             "oneOf": [
               {
@@ -870,6 +997,17 @@
           "mode": {
             "enum": ["strategy", "factor"],
             "type": "string"
+          },
+          "monteCarlo": {
+            "description": "最终胜出者的块自助蒙特卡洛路径稳健性评估（无胜出者或收益序列 < 20 日时为 null）",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MonteCarloRobustness"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "program": {
             "$ref": "#/components/schemas/AutoResearchProgram"
@@ -898,6 +1036,11 @@
               "kept": {
                 "type": "integer"
               },
+              "robustnessGrade": {
+                "description": "最终胜出者的块自助蒙特卡洛稳健性等级（A/B/C/D/F）",
+                "enum": ["A", "B", "C", "D", "F", null],
+                "type": ["string", "null"]
+              },
               "stopReason": {
                 "enum": [
                   "completed",
@@ -918,7 +1061,8 @@
               "kept",
               "discarded",
               "durationMs",
-              "stopReason"
+              "stopReason",
+              "robustnessGrade"
             ],
             "type": "object"
           }
@@ -930,12 +1074,15 @@
           "mode",
           "stockCode",
           "dryRun",
+          "dryRunExcludedFromCumulativeTrials",
           "ledgerSaved",
           "registration",
           "incumbent",
           "iterations",
           "summary",
           "cscv",
+          "monteCarlo",
+          "holdoutEvaluation",
           "markdownReport"
         ],
         "type": "object"
@@ -1217,6 +1364,10 @@
       },
       "BacktestTearsheet": {
         "properties": {
+          "monteCarlo": {
+            "$ref": "#/components/schemas/MonteCarloRobustness",
+            "description": "块自助抽样蒙特卡洛路径稳健性评估（有效日收益 ≥ 20 天时自动计算）"
+          },
           "monthlyReturns": {
             "description": "年 × 12 月收益矩阵及年度累计收益 %",
             "items": {
@@ -4297,6 +4448,116 @@
         "required": ["id", "label", "costPer1kInput", "costPer1kOutput", "tasks"],
         "type": "object"
       },
+      "MonteCarloRobustness": {
+        "properties": {
+          "blockSize": {
+            "description": "移动块长度（交易日）",
+            "type": "integer"
+          },
+          "gradeReasons": {
+            "description": "评级依据与风险提示列表",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "iterations": {
+            "description": "模拟路径数（默认 500）",
+            "type": "integer"
+          },
+          "maxDrawdown": {
+            "description": "最大回撤（%，非负）分位数分布",
+            "properties": {
+              "p25": {
+                "type": "number"
+              },
+              "p5": {
+                "type": "number"
+              },
+              "p50": {
+                "type": "number"
+              },
+              "p75": {
+                "type": "number"
+              },
+              "p95": {
+                "type": "number"
+              }
+            },
+            "required": ["p5", "p25", "p50", "p75", "p95"],
+            "type": "object"
+          },
+          "probDrawdownOver20": {
+            "description": "最大回撤 > 20% 的路径概率 ∈ [0,1]",
+            "type": "number"
+          },
+          "probDrawdownOver30": {
+            "description": "最大回撤 > 30% 的路径概率 ∈ [0,1]",
+            "type": "number"
+          },
+          "probPositive": {
+            "description": "终值收益 > 0 的路径概率 ∈ [0,1]",
+            "type": "number"
+          },
+          "robustnessGrade": {
+            "description": "综合稳健性等级（A 最优 → F 不可信）",
+            "enum": ["A", "B", "C", "D", "F"],
+            "type": "string"
+          },
+          "sampleDays": {
+            "description": "参与抽样的有效日收益天数",
+            "type": "integer"
+          },
+          "seed": {
+            "description": "确定性 Mulberry32 PRNG 种子",
+            "type": "integer"
+          },
+          "summary": {
+            "description": "一句话中文摘要",
+            "type": "string"
+          },
+          "terminalReturn": {
+            "description": "终值收益率（%）分位数分布",
+            "properties": {
+              "mean": {
+                "type": "number"
+              },
+              "p25": {
+                "type": "number"
+              },
+              "p5": {
+                "type": "number"
+              },
+              "p50": {
+                "type": "number"
+              },
+              "p75": {
+                "type": "number"
+              },
+              "p95": {
+                "type": "number"
+              }
+            },
+            "required": ["p5", "p25", "p50", "p75", "p95", "mean"],
+            "type": "object"
+          }
+        },
+        "required": [
+          "iterations",
+          "blockSize",
+          "seed",
+          "sampleDays",
+          "terminalReturn",
+          "maxDrawdown",
+          "probPositive",
+          "probDrawdownOver20",
+          "probDrawdownOver30",
+          "robustnessGrade",
+          "gradeReasons",
+          "summary"
+        ],
+        "type": "object"
+      },
       "NewsSignal": {
         "properties": {
           "bullishRatio": {
@@ -4692,6 +4953,10 @@
           "status": {
             "enum": ["pending", "filled", "expired", "rejected"],
             "type": "string"
+          },
+          "transferFee": {
+            "description": "中国结算双边过户费（启用 transferFeeRate 时记录）",
+            "type": "number"
           },
           "type": {
             "enum": ["market", "limit"],
@@ -6940,6 +7205,10 @@
           "initialCapital": {
             "description": "初始资金，默认 100 万",
             "type": "number"
+          },
+          "isSt": {
+            "description": "是否为 ST / *ST 股（主板涨跌停收窄至 ±5%，注册制科创/创业板仍 ±20%）",
+            "type": "boolean"
           },
           "name": {
             "type": "string"
@@ -10325,13 +10594,24 @@
               "schema": {
                 "properties": {
                   "dryRun": {
-                    "description": "true=演练模式，不写入台账",
+                    "description": "true=演练模式，不写入台账（留出集保持封存）",
                     "type": "boolean"
                   },
                   "endDate": {
                     "description": "拉取真实 K 线时的结束日期",
                     "format": "date",
                     "type": "string"
+                  },
+                  "holdoutBars": {
+                    "description": "可选：封存留出盲测固定尾部根数（优先级高于 holdoutRatio）",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "holdoutRatio": {
+                    "description": "可选：封存留出盲测尾部比例 ∈ [0, 0.5]（覆盖 program.md 中声明）",
+                    "maximum": 0.5,
+                    "minimum": 0,
+                    "type": "number"
                   },
                   "markdown": {
                     "description": "可选 program.md 原文，缺省采用内置默认模板",

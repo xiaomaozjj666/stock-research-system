@@ -9,6 +9,7 @@
  * - 所有数值输出保证有限（Number.isFinite），杜绝 NaN/Infinity 泄漏到 JSON 契约
  * - 月度收益按相邻月末净值比值计算，满足多年度连乘恒等式：Π(1+m_k/100)−1 ≈ totalReturn/100
  */
+import { MIN_MONTE_CARLO_DAYS, runBlockBootstrapMonteCarlo } from './monteCarlo.js';
 import type {
   BacktestTearsheet,
   DrawdownEpisode,
@@ -323,11 +324,17 @@ export function computeBacktestTearsheet(
     annualizedVolatility,
   };
 
+  const monteCarlo =
+    dailyReturns.length >= MIN_MONTE_CARLO_DAYS
+      ? runBlockBootstrapMonteCarlo(dailyReturns)
+      : undefined;
+
   return {
     ratios,
     underwater,
     rollingSharpe: computeRollingSharpe(points, dailyReturns, days),
     monthlyReturns: computeMonthlyReturns(points),
     topDrawdowns,
+    ...(monteCarlo ? { monteCarlo } : {}),
   };
 }

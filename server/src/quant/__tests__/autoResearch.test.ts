@@ -18,8 +18,10 @@ import {
 } from '../autoResearch.js';
 import {
   countPriorAutoResearchTrials,
+  countPriorHoldoutEvaluations,
   listAutoResearchRuns,
   recordAutoResearchRun,
+  resetAutoResearchLedgerCache,
   type AutoResearchRunInput,
 } from '../autoResearchLedger.js';
 import type { FactorObservation } from '../factorEvaluation.js';
@@ -1207,6 +1209,240 @@ describe('runAutoResearch — 预注册指纹、累计试验与稳健性指标',
       expect(it.metrics.cscvPbo).toBe(res.cscv!.pbo);
       expect(it.decision).toBe('discard');
       expect(it.failedGates).toEqual([expect.stringContaining('CSCV 过拟合概率超限')]);
+    }
+  });
+});
+
+// ============================================================
+// 封存留出盲测（Sealed Holdout）· 蒙特卡洛评级 · 台账防篡改 · dryRun 透明度
+// ============================================================
+
+describe('runAutoResearch — 封存留出盲测（Sealed Holdout）与蒙特卡洛稳健性', () => {
+  it('parseResearchProgram 支持 holdout_ratio / holdout_bars 并校验非法值，且纳入 programHash', () => {
+    const mdRatio = `# 留出比例计划
+objective: sharpe
+holdout_ratio: 20%
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+`;
+    const pRatio = parseResearchProgram(mdRatio);
+    expect(pRatio.valid).toBe(true);
+    expect(pRatio.program!.holdoutRatio).toBe(0.2);
+
+    const mdBars = `# 留出根数计划
+objective: sharpe
+## Holdout
+- holdout_bars: 40
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+`;
+    const pBars = parseResearchProgram(mdBars);
+    expect(pBars.valid).toBe(true);
+    expect(pBars.program!.holdoutBars).toBe(40);
+
+    const pNoHoldout = parseResearchProgram(mdRatio.replace('holdout_ratio: 20%', ''));
+    expect(pNoHoldout.valid).toBe(true);
+    expect(pNoHoldout.program!.holdoutRatio).toBeUndefined();
+    // 修改留出配置必须改变预注册指纹
+    expect(computeProgramHash(pRatio.program!)).not.toBe(computeProgramHash(pNoHoldout.program!));
+
+    const bad = parseResearchProgram(`# 非法留出
+holdout_ratio: 0.8
+holdout_bars: -3
+## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+`);
+    expect(bad.valid).toBe(false);
+    expect(bad.errors.some((e) => e.includes('holdoutRatio'))).toBe(true);
+    expect(bad.errors.some((e) => e.includes('holdoutBars'))).toBe(true);
+  });
+
+  it('开发阶段严格不窥视留出段：极端扰动留出段价格后，全部候选开发指标与胜出假设逐位不变', () => {
+    const ohlcv = makeSyntheticOhlcv(220);
+    const holdoutBars = 40;
+    const splitIdx = ohlcv.length - holdoutBars;
+    const perturbed = ohlcv.map((b, i) =>
+      i < splitIdx
+        ? b
+        : {
+            ...b,
+            open: b.open * 5,
+            high: b.high * 5.2,
+            low: b.low * 4.8,
+            close: b.close * 5,
+          },
+    );
+    const md = `# 留出隔离不变性
+objective: composite
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+- id: h2 | type: ma_cross | params: shortPeriod=8, longPeriod=25
+- id: h3 | type: momentum | params: lookback=15, buyThreshold=2, sellThreshold=-2
+`;
+
+    const r1 = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      holdoutBars,
+      ledgerOptions: { ledgerPath: path.join(tmpDir, 'holdout-iso-1.json') },
+    });
+    const r2 = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv: perturbed,
+      holdoutBars,
+      ledgerOptions: { ledgerPath: path.join(tmpDir, 'holdout-iso-2.json') },
+    });
+
+    // 开发集候选迭代指标、蒙特卡洛评估与胜出者完全逐位一致（证明候选循环全程未见过留出段）
+    expect(r1.iterations.map((it) => it.metrics)).toEqual(r2.iterations.map((it) => it.metrics));
+    expect(r1.incumbent?.hypothesis.id).toBe(r2.incumbent?.hypothesis.id);
+    expect(r1.monteCarlo).toEqual(r2.monteCarlo);
+    expect(r1.monteCarlo).not.toBeNull();
+    expect(r1.summary.robustnessGrade).toBe(r1.monteCarlo!.robustnessGrade);
+    expect(r1.incumbent!.robustnessGrade).toBe(r1.monteCarlo!.robustnessGrade);
+
+    // 留出盲测指纹与区间严格覆盖最后 40 根 K 线
+    expect(r1.holdoutEvaluation).not.toBeNull();
+    expect(r2.holdoutEvaluation).not.toBeNull();
+    expect(r1.holdoutEvaluation!.evaluatedOnce).toBe(true);
+    expect(r1.holdoutEvaluation!.barsCount).toBe(holdoutBars);
+    expect(r1.holdoutEvaluation!.startDate).toBe(ohlcv[splitIdx].date);
+    expect(r1.holdoutEvaluation!.endDate).toBe(ohlcv[ohlcv.length - 1].date);
+    expect(r1.holdoutEvaluation!.holdoutFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(r1.holdoutEvaluation!.holdoutFingerprint).not.toBe(
+      r2.holdoutEvaluation!.holdoutFingerprint,
+    );
+  });
+
+  it('封存留出落盘 JSON + Markdown 台账；同一留出指纹二次运行触发 repeatedHoldoutWarning', () => {
+    const ledgerPath = path.join(tmpDir, 'holdout-repeat.json');
+    const mdPath = path.join(tmpDir, 'holdout-repeat.md');
+    const ohlcv = makeSyntheticOhlcv(200);
+    const md = `# 留出防重复窥视
+objective: sharpe
+holdout_ratio: 0.2
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+- id: h2 | type: momentum | params: lookback=15, buyThreshold=2, sellThreshold=-2
+`;
+
+    const first = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(first.dryRunExcludedFromCumulativeTrials).toBe(false);
+    expect(first.ledgerSaved).toBe(true);
+    expect(first.holdoutEvaluation).not.toBeNull();
+    expect(first.holdoutEvaluation!.barsCount).toBe(40);
+    expect(first.holdoutEvaluation!.priorEvaluationsOnSameHoldout).toBe(0);
+    expect(first.holdoutEvaluation!.repeatedHoldoutWarning).toBeUndefined();
+    expect(first.markdownReport).toContain('封存留出盲测（Holdout）');
+    expect(first.markdownReport).toContain('蒙特卡洛稳健性');
+
+    // 修改开发集第 10 根成交量，但保持留出段完全相同 → 再次正式运行必须检出重复窥视同一留出集
+    const devTweaked = ohlcv.map((b, i) => (i === 10 ? { ...b, volume: b.volume + 5 } : b));
+    const second = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv: devTweaked,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(second.holdoutEvaluation!.holdoutFingerprint).toBe(
+      first.holdoutEvaluation!.holdoutFingerprint,
+    );
+    expect(second.holdoutEvaluation!.priorEvaluationsOnSameHoldout).toBe(1);
+    expect(second.holdoutEvaluation!.repeatedHoldoutWarning).toContain('已被评估过 1 次');
+    expect(second.markdownReport).toContain('留出重复窥视告警');
+
+    const stored = listAutoResearchRuns({ ledgerPath });
+    expect(stored).toHaveLength(2);
+    expect(stored[0].holdoutEvaluation?.priorEvaluationsOnSameHoldout).toBe(1);
+    expect(stored[0].monteCarlo?.robustnessGrade).toBe(second.summary.robustnessGrade);
+    expect(fs.readFileSync(mdPath, 'utf-8')).toContain('留出重复窥视告警');
+  });
+
+  it('dryRun=true 透明标注不计入累计试验，且保持留出集封存（防演练绕过一次性盲测纪律）', () => {
+    const ledgerPath = path.join(tmpDir, 'holdout-dryrun.json');
+    const ohlcv = makeSyntheticOhlcv(200);
+    const md = `# 演练封存测试
+objective: sharpe
+holdout_ratio: 0.2
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+`;
+    const dry = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(dry.dryRun).toBe(true);
+    expect(dry.dryRunExcludedFromCumulativeTrials).toBe(true);
+    expect(dry.ledgerSaved).toBe(false);
+    expect(dry.holdoutEvaluation).toBeNull();
+    // 即使在 dryRun 中，开发集依然只使用前 160 根（159 日收益），未触碰后 40 根留出段
+    expect(dry.iterations[0].metrics.samples).toBe(159);
+  });
+
+  it('因子模式同样支持封存留出盲测（observations 与 panel）', () => {
+    const obs = makeFactorObservations(40, 10);
+    const ledgerPath = path.join(tmpDir, 'holdout-factor.json');
+    const factorMd = `# 因子留出盲测
+objective: ic_ir
+mode: factor
+holdout_ratio: 0.25
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: f_pos | kind: factor | params: horizon=5, direction=1
+`;
+    const rFactor = runAutoResearch({
+      program: factorMd,
+      observations: obs,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(rFactor.holdoutEvaluation).not.toBeNull();
+    expect(rFactor.holdoutEvaluation!.evaluatedOnce).toBe(true);
+    expect(rFactor.holdoutEvaluation!.barsCount).toBe(100); // 10 days × 10 stocks
+    expect(rFactor.holdoutEvaluation!.priorEvaluationsOnSameHoldout).toBe(0);
+  });
+
+  it('台账条目篡改（{"items":[null]} 或畸形结构）严格 fail-closed，拒绝绕过与覆盖', () => {
+    for (const payload of [
+      '{"items":[null]}',
+      '{"items":[{}]}',
+      '{"items":[{"id":"x","createdAt":"2026-01-01","programName":"p","mode":"strategy","objective":"sharpe","iterations":[],"summary":{"evaluated":"bad","kept":0,"discarded":0,"totalCandidates":1}}]}',
+    ]) {
+      const tamperedPath = path.join(
+        tmpDir,
+        `tampered-${Math.random().toString(36).slice(2, 8)}.json`,
+      );
+      fs.writeFileSync(tamperedPath, payload, 'utf-8');
+      resetAutoResearchLedgerCache();
+      expect(
+        countPriorAutoResearchTrials(
+          { mode: 'strategy', stockCode: '600519', dataRange: null },
+          { ledgerPath: tamperedPath },
+        ),
+      ).toEqual({ trials: 0, degraded: true });
+      expect(countPriorHoldoutEvaluations('a'.repeat(64), { ledgerPath: tamperedPath })).toEqual({
+        count: 0,
+        degraded: true,
+      });
+      expect(() =>
+        runAutoResearch({
+          program: `# 防篡改\nobjective: sharpe\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n`,
+          stockCode: '600519',
+          ohlcv: makeSyntheticOhlcv(100),
+          dryRun: true,
+          ledgerOptions: { ledgerPath: tamperedPath },
+        }),
+      ).toThrow('台账不可读');
+      // 原文件未被覆盖
+      expect(fs.readFileSync(tamperedPath, 'utf-8')).toBe(payload);
     }
   });
 });

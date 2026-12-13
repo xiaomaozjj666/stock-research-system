@@ -160,6 +160,35 @@ export type AutoResearchGates = {
   minStressedSharpeExcess?: number;
 };
 
+export type AutoResearchHoldoutEvaluation = {
+  /** 留出窗口年化夏普比率 */
+  sharpe: number;
+  /** 留出窗口总收益率 % */
+  totalReturn: number;
+  /** 留出窗口最大回撤 %（非负） */
+  maxDrawdown: number;
+  /** 留出窗口胜率 % */
+  winRate: number;
+  /** 留出窗口交易次数 */
+  tradeCount: number;
+  /** 留出窗口起始日 YYYY-MM-DD */
+  startDate: string;
+  /** 留出窗口结束日 YYYY-MM-DD */
+  endDate: string;
+  /** 留出窗口 K 线/观测数 */
+  barsCount: number;
+  /** 留出数据段 SHA-256 指纹（用于识别跨运行重复窥视同一留出集） */
+  holdoutFingerprint: string;
+  /** 恒为 true：标志仅对最终胜出者执行一次性盲测 */
+  evaluatedOnce: true;
+  /** 留出盲测是否通过（sharpe > 0 且 maxDrawdown ≤ gates.maxDrawdown） */
+  passed: boolean;
+  /** 台账内针对同一 holdoutFingerprint 此前已发生的盲测次数 */
+  priorEvaluationsOnSameHoldout: number;
+  /** 当 priorEvaluationsOnSameHoldout > 0 时触发的显式重复窥视告警 */
+  repeatedHoldoutWarning?: string;
+};
+
 export type AutoResearchHypothesis = {
   id: string;
   label: string;
@@ -211,6 +240,8 @@ export type AutoResearchIterationRecord = {
   durationMs: number;
   /** 截至本轮的累计试验序号（含台账内历史试验），即本轮 DSR 所用的搜索次数 N */
   trialsSoFar?: number;
+  /** 蒙特卡洛路径稳健性评级（仅在最终胜出者且样本充足时附带） */
+  robustnessGrade?: 'A' | 'B' | 'C' | 'D' | 'F' | null | null;
 };
 
 export type AutoResearchLedgerSummary = {
@@ -247,6 +278,16 @@ export type AutoResearchProgram = {
   gates: AutoResearchGates;
   hypotheses: AutoResearchHypothesis[];
   parameterGrid?: AutoResearchParameterGrid;
+  /**
+   * 可选：封存留出盲测尾部比例 ∈ (0, 0.5]
+   * 约束：最小 0；最大 0.5
+   */
+  holdoutRatio?: number;
+  /**
+   * 可选：封存留出盲测固定尾部根数（优先级高于 holdoutRatio）
+   * 约束：最小 0
+   */
+  holdoutBars?: number;
 };
 
 export type AutoResearchRegistration = {
@@ -289,8 +330,11 @@ export type AutoResearchRunRecord = {
     durationMs: number;
     stopReason:
       'completed' | 'budget_iterations' | 'budget_duration' | 'budget_trials' | 'no_hypotheses';
+    robustnessGrade?: 'A' | 'B' | 'C' | 'D' | 'F' | null | null;
   };
   cscv: AutoResearchCscvSummary | null;
+  monteCarlo?: MonteCarloRobustness | null;
+  holdoutEvaluation?: AutoResearchHoldoutEvaluation | null;
 };
 
 export type AutoResearchRunResult = {
@@ -300,6 +344,8 @@ export type AutoResearchRunResult = {
   mode: 'strategy' | 'factor';
   stockCode: string;
   dryRun: boolean;
+  /** 演练模式（dryRun=true）下本轮试验不入账，不计入后续运行的累计试验数 */
+  dryRunExcludedFromCumulativeTrials: boolean;
   ledgerSaved: boolean;
   /** 预注册指纹与累计试验数（与研究计划、输入数据一一对应） */
   registration: AutoResearchRegistration;
@@ -313,8 +359,14 @@ export type AutoResearchRunResult = {
     durationMs: number;
     stopReason:
       'completed' | 'budget_iterations' | 'budget_duration' | 'budget_trials' | 'no_hypotheses';
+    /** 最终胜出者的块自助蒙特卡洛稳健性等级（A/B/C/D/F） */
+    robustnessGrade: 'A' | 'B' | 'C' | 'D' | 'F' | null | null;
   };
   cscv: AutoResearchCscvSummary | null;
+  /** 最终胜出者的块自助蒙特卡洛路径稳健性评估（无胜出者或收益序列 < 20 日时为 null） */
+  monteCarlo: MonteCarloRobustness | null;
+  /** 封存留出盲测一次性评估结果（未配置留出、dryRun=true 封存保护或无胜出者时为 null） */
+  holdoutEvaluation: AutoResearchHoldoutEvaluation | null;
   /** 本次运行的可复现 Markdown 实验报告 */
   markdownReport: string;
 };
@@ -473,6 +525,8 @@ export type BacktestTearsheet = {
     /** 持续交易日数 */
     durationDays: number;
   }[];
+  /** 块自助抽样蒙特卡洛路径稳健性评估（有效日收益 ≥ 20 天时自动计算） */
+  monteCarlo?: MonteCarloRobustness;
 };
 
 export type CacheDirStatus = {
@@ -1512,6 +1566,46 @@ export type ModelSpec = {
   tasks: ('chat' | 'analysis' | 'debate' | 'extract' | 'reasoning' | 'embedding')[];
 };
 
+export type MonteCarloRobustness = {
+  /** 模拟路径数（默认 500） */
+  iterations: number;
+  /** 移动块长度（交易日） */
+  blockSize: number;
+  /** 确定性 Mulberry32 PRNG 种子 */
+  seed: number;
+  /** 参与抽样的有效日收益天数 */
+  sampleDays: number;
+  /** 终值收益率（%）分位数分布 */
+  terminalReturn: {
+    p5: number;
+    p25: number;
+    p50: number;
+    p75: number;
+    p95: number;
+    mean: number;
+  };
+  /** 最大回撤（%，非负）分位数分布 */
+  maxDrawdown: {
+    p5: number;
+    p25: number;
+    p50: number;
+    p75: number;
+    p95: number;
+  };
+  /** 终值收益 > 0 的路径概率 ∈ [0,1] */
+  probPositive: number;
+  /** 最大回撤 > 20% 的路径概率 ∈ [0,1] */
+  probDrawdownOver20: number;
+  /** 最大回撤 > 30% 的路径概率 ∈ [0,1] */
+  probDrawdownOver30: number;
+  /** 综合稳健性等级（A 最优 → F 不可信） */
+  robustnessGrade: 'A' | 'B' | 'C' | 'D' | 'F';
+  /** 评级依据与风险提示列表 */
+  gradeReasons: string[];
+  /** 一句话中文摘要 */
+  summary: string;
+};
+
 export type NewsSignal = {
   /** 加权极性 [-1,1] */
   polarity: number;
@@ -1645,6 +1739,8 @@ export type PaperOrder = {
   commission?: number;
   /** 仅卖出产生 */
   stampDuty?: number;
+  /** 中国结算双边过户费（启用 transferFeeRate 时记录） */
+  transferFee?: number;
   rejectReason?: string;
 };
 
@@ -2440,6 +2536,8 @@ export type StrategyConfig = {
   slippage?: number;
   /** a_share=真实 A 股费率；未设则按 commission/slippage 对称建模 */
   costModel?: 'a_share';
+  /** 是否为 ST / *ST 股（主板涨跌停收窄至 ±5%，注册制科创/创业板仍 ±20%） */
+  isSt?: boolean;
   /** 新闻情绪叠加层；与 factorOverlay 取较小值（AND 语义） */
   newsOverlay?: {
     /** 聚合极性 ∈ [−1,1] */
@@ -3579,8 +3677,18 @@ export type POSTApiQuantAutoresearchRunRequestBody = {
     symbol: string;
     bars: Record<string, unknown>[];
   }[];
-  /** true=演练模式，不写入台账 */
+  /** true=演练模式，不写入台账（留出集保持封存） */
   dryRun?: boolean;
+  /**
+   * 可选：封存留出盲测尾部比例 ∈ [0, 0.5]（覆盖 program.md 中声明）
+   * 约束：最小 0；最大 0.5
+   */
+  holdoutRatio?: number;
+  /**
+   * 可选：封存留出盲测固定尾部根数（优先级高于 holdoutRatio）
+   * 约束：最小 0
+   */
+  holdoutBars?: number;
 };
 
 /**

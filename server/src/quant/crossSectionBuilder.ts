@@ -23,7 +23,22 @@
 import type { QuarterlySeries } from '../shared/quarterlyTypes.js';
 import type { FinancialData } from '../types.js';
 import type { StockEventBundle } from './eventProvider.js';
-import type { FactorObservation } from './factorEvaluation.js';
+import {
+  computeForwardReturn,
+  type FactorObservation,
+  type ForwardReturnEntryPriceMode,
+} from './factorEvaluation.js';
+
+export type { ForwardReturnEntryPriceMode };
+
+export interface BuildCrossSectionPanelOptions {
+  /**
+   * 远期收益建仓价格口径：
+   * - `'close'`（默认）：t 收盘 → t+h 收盘（兼容既有行为）
+   * - `'next_open'`：t+1 开盘 → t+1+h 收盘（避免 t 日收盘决策与成交重合的前视偏差）
+   */
+  entryPriceMode?: ForwardReturnEntryPriceMode;
+}
 import {
   buildPitSnapshots,
   type PitSnapshot,
@@ -106,6 +121,7 @@ function seriesObservations(
   code: string,
   values: (number | null)[],
   horizons: number[],
+  entryPriceMode: ForwardReturnEntryPriceMode = 'close',
 ): FactorObservation[] {
   const obs: FactorObservation[] = [];
   for (let i = 0; i < bars.length; i++) {
@@ -114,17 +130,12 @@ function seriesObservations(
     const returns: Record<number, number> = {};
     let complete = true;
     for (const h of horizons) {
-      if (i + h >= bars.length) {
+      const fwd = computeForwardReturn(bars, i, h, entryPriceMode);
+      if (fwd === null) {
         complete = false;
         break;
       }
-      const base = bars[i].close;
-      const ahead = bars[i + h].close;
-      if (!(base > 0) || !(ahead > 0)) {
-        complete = false;
-        break;
-      }
-      returns[h] = ahead / base - 1;
+      returns[h] = fwd;
     }
     if (!complete) continue;
     obs.push({ date: bars[i].date, symbol: code, value, returns });
@@ -147,7 +158,10 @@ export function buildCrossSectionPanel(
   inputs: StockPanelInput[],
   horizons: number[] = [21, 63],
   factorCtxOverride?: (bars: OHLCVData[]) => PriceVolumeFactorContext,
+  options: BuildCrossSectionPanelOptions = {},
 ): CrossSectionPanel {
+  const entryPriceMode: ForwardReturnEntryPriceMode = options.entryPriceMode ?? 'close';
+  const minRequiredBars = Math.max(...horizons) + (entryPriceMode === 'next_open' ? 1 : 0) + 5;
   const priceVolume: Record<string, FactorObservation[]> = {};
   // 用 reduce 而非 Object.fromEntries：后者的返回类型是
   // `{[k: string]: T}`，无法表达「键受限于 FundamentalFactorName 联合」，
@@ -172,7 +186,7 @@ export function buildCrossSectionPanel(
 
   for (const input of inputs) {
     const { code, bars } = input;
-    if (!bars || bars.length < Math.max(...horizons) + 5) {
+    if (!bars || bars.length < minRequiredBars) {
       stocksSkipped.push({ code, reason: `K线不足（${bars?.length ?? 0} 根）` });
       continue;
     }
@@ -192,17 +206,12 @@ export function buildCrossSectionPanel(
         const returns: Record<number, number> = {};
         let complete = true;
         for (const h of horizons) {
-          if (i + h >= bars.length) {
+          const fwd = computeForwardReturn(bars, i, h, entryPriceMode);
+          if (fwd === null) {
             complete = false; // 窗口尾部：远期收益不足，评估器需要完整 returns 才收行
             break;
           }
-          const base = bars[i].close;
-          const ahead = bars[i + h].close;
-          if (!(base > 0) || !(ahead > 0)) {
-            complete = false;
-            break;
-          }
-          returns[h] = ahead / base - 1;
+          returns[h] = fwd;
         }
         if (!complete || Object.keys(returns).length === 0) continue;
         obs.push({ date: bars[i].date, symbol: code, value, returns });
@@ -210,7 +219,7 @@ export function buildCrossSectionPanel(
       (priceVolume[s.name] ??= []).push(...obs);
     }
 
-    // 基本面因子（PIT）：按公告日门控的 as-of 取值，逐日带 t→t+h 远期收益。
+    // 基本面因子（PIT）：按公告日门控的 as-of 取值，逐日带远期收益。
     // 无季度数据的股票不参与基本面因子（量价/事件不受影响，参与度由 sampleSize 披露）
     if (input.quarterly && input.quarterly.reports.length > 0) {
       const barDates = bars.map((b) => b.date);
@@ -222,6 +231,7 @@ export function buildCrossSectionPanel(
             code,
             snaps.map((s) => pick(s)),
             horizons,
+            entryPriceMode,
           ),
         );
       }
@@ -235,7 +245,9 @@ export function buildCrossSectionPanel(
         bars.map((b) => b.date),
       );
       for (const name of MARGIN_FACTOR_NAMES) {
-        margin[name].push(...seriesObservations(bars, code, values[name], horizons));
+        margin[name].push(
+          ...seriesObservations(bars, code, values[name], horizons, entryPriceMode),
+        );
       }
     }
   }

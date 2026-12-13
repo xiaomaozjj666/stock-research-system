@@ -143,7 +143,30 @@ function main(): void {
     });
   }
 
-  // 3) 行覆盖率（带容差比对，见 Check.tolerance 注释）
+  // 3) 顶部 shields.io tests badge 与正文单测用例数一致性（防止 badge 落后正文几轮：4109 vs 4151）
+  const badgeMatch = readme.match(/badge\/tests-(\d+)%20cases/);
+  const bodyCasesMatches = [...readme.matchAll(/(\d{3,5})\s*用例\s*\/\s*\d{2,3}\s*个测试文件/g)];
+  if (badgeMatch && bodyCasesMatches.length > 0) {
+    const bodyCount = bodyCasesMatches[0][1];
+    checks.push({
+      name: '顶部 tests badge 与正文用例数一致',
+      inReadme: badgeMatch[1],
+      actual: bodyCount,
+      hint: `把 README 顶部 shields.io badge（tests-${badgeMatch[1]}%20cases / alt）与正文统一为 ${bodyCount}`,
+    });
+    for (const m of bodyCasesMatches.slice(1)) {
+      if (m[1] !== bodyCount) {
+        checks.push({
+          name: '正文多处单测用例数一致',
+          inReadme: m[1],
+          actual: bodyCount,
+          hint: `README 正文多处「N 用例」不一致（${m[1]} vs ${bodyCount}），请统一更新`,
+        });
+      }
+    }
+  }
+
+  // 4) 行覆盖率（带容差比对，见 Check.tolerance 注释）
   const covActual = readCoverageLines();
   const covMatch = readme.match(/行覆盖\s*([\d.]+)%/);
   if (covActual && covMatch) {

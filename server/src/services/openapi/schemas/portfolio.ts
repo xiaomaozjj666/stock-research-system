@@ -94,6 +94,10 @@ export const portfolioSchemas = {
       filledQuantity: { type: 'number' },
       commission: { type: 'number' },
       stampDuty: { type: 'number', description: '仅卖出产生' },
+      transferFee: {
+        type: 'number',
+        description: '中国结算双边过户费（启用 transferFeeRate 时记录）',
+      },
       rejectReason: { type: 'string' },
     },
     required: ['id', 'code', 'side', 'type', 'quantity', 'placedDate', 'status'],

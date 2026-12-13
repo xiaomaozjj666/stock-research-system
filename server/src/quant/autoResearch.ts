@@ -27,7 +27,7 @@
  */
 import { createHash } from 'node:crypto';
 
-import { sharpeRatioAnalyzer } from './analyzers.js';
+import { computePerformance, sharpeRatioAnalyzer } from './analyzers.js';
 import { runBacktest } from './backtestEngine.js';
 import {
   dailyReturns,
@@ -38,21 +38,35 @@ import {
 } from './backtestEvaluator.js';
 import { computePbo } from './cscv.js';
 import { A_SHARE_COST_MODEL, type CostModel } from './costModel.js';
-import { evaluateFactor, factorReturns, type FactorObservation } from './factorEvaluation.js';
+import {
+  computeForwardReturn,
+  evaluateFactor,
+  factorReturns,
+  type FactorObservation,
+  type ForwardReturnEntryPriceMode,
+} from './factorEvaluation.js';
 import {
   buildExpressionContext,
   evaluateFactorSeries,
   parseFactorExpression,
 } from './factorExpression.js';
+import {
+  MIN_MONTE_CARLO_DAYS,
+  runBlockBootstrapMonteCarlo,
+  type MonteCarloRobustness,
+  type RobustnessGrade,
+} from './monteCarlo.js';
 import { computeBacktestTearsheet } from './tearsheet.js';
 import type { OHLCVData, StrategyConfig } from './types.js';
 import { walkForwardBacktest } from './walkForward.js';
 import {
   countPriorAutoResearchTrials,
+  countPriorHoldoutEvaluations,
   recordAutoResearchRun,
   renderAutoResearchRunMarkdown,
   type AutoResearchCscvSummary,
   type AutoResearchDecision,
+  type AutoResearchHoldoutEvaluation,
   type AutoResearchIterationMetrics,
   type AutoResearchIterationRecord,
   type AutoResearchLedgerOptions,
@@ -69,6 +83,7 @@ import {
 export type {
   AutoResearchCscvSummary,
   AutoResearchDecision,
+  AutoResearchHoldoutEvaluation,
   AutoResearchIterationMetrics,
   AutoResearchIterationRecord,
   AutoResearchLedgerOptions,
@@ -77,9 +92,11 @@ export type {
   AutoResearchRegistration,
   AutoResearchRunRecord,
   AutoResearchStopReason,
+  MonteCarloRobustness,
   ResearchBudget,
   ResearchGates,
   ResearchHypothesis,
+  RobustnessGrade,
 };
 
 /** 参数网格声明（按笛卡尔积确定性展开为候选假设） */
@@ -98,6 +115,10 @@ export interface ResearchProgram {
   gates: ResearchGates;
   hypotheses: ResearchHypothesis[];
   parameterGrid?: ParameterGridSpec;
+  /** 可选：封存留出盲测比例 ∈ (0, 0.5]（缺省 0 = 关闭，保持既有行为完全兼容） */
+  holdoutRatio?: number;
+  /** 可选：封存留出盲测固定尾部根数/截面日数（优先级高于 holdoutRatio；缺省 0 = 关闭） */
+  holdoutBars?: number;
 }
 
 export interface ParseResearchProgramResult {
@@ -175,6 +196,10 @@ export interface AutoResearchRunInputParams {
   panel?: AutoResearchPanelItem[];
   /** 演练模式：只执行不写台账（默认 false） */
   dryRun?: boolean;
+  /** 可选：封存留出盲测比例 ∈ [0, 0.5]（覆盖 program.md 中声明的 holdoutRatio；默认 0 关闭） */
+  holdoutRatio?: number;
+  /** 可选：封存留出盲测固定尾部根数（覆盖 program.md 中声明的 holdoutBars；优先级高于 holdoutRatio） */
+  holdoutBars?: number;
   /** 注入台账存储路径（测试隔离用） */
   ledgerOptions?: AutoResearchLedgerOptions;
   /** 注入时钟函数（便于单测确定性覆盖 maxDurationMs 预算截断） */
@@ -190,6 +215,8 @@ export interface AutoResearchRunResult {
   mode: AutoResearchMode;
   stockCode: string;
   dryRun: boolean;
+  /** 透明披露：dryRun=true 时本轮试验未落盘，不计入后续运行的累计试验计数 */
+  dryRunExcludedFromCumulativeTrials: boolean;
   ledgerSaved: boolean;
   /** 预注册指纹与累计试验数（与研究计划、输入数据一一对应） */
   registration: AutoResearchRegistration;
@@ -202,8 +229,14 @@ export interface AutoResearchRunResult {
     discarded: number;
     durationMs: number;
     stopReason: AutoResearchStopReason;
+    /** 最终胜出者的块自助蒙特卡洛稳健性等级（A/B/C/D/F）；无胜出者或样本不足时为 null */
+    robustnessGrade: RobustnessGrade | null;
   };
   cscv: AutoResearchCscvSummary | null;
+  /** 最终胜出者的块自助蒙特卡洛路径稳健性评估（无胜出者或收益序列 < 20 日时为 null） */
+  monteCarlo: MonteCarloRobustness | null;
+  /** 封存留出盲测一次性评估结果（未配置留出或无胜出者时为 null） */
+  holdoutEvaluation: AutoResearchHoldoutEvaluation | null;
   markdownReport: string;
 }
 
@@ -248,6 +281,8 @@ mode: strategy
 - maxDurationMs: 10000
 <!-- 可选：同一标的的累计试验预算（含台账内历史运行），超出即以 budget_trials 停止 -->
 <!-- - maxCumulativeTrials: 60 -->
+<!-- 可选：封存留出盲测（如 holdout_ratio: 0.2 或 holdout_bars: 40），开发阶段不可见，仅对胜出者一次性盲测 -->
+<!-- - holdout_ratio: 0.2 -->
 
 ## Gates
 - minWalkForwardRatio: 0.5
@@ -361,6 +396,20 @@ function parseParamsRecord(raw: string): Record<string, number> | null {
   return out;
 }
 
+/** 解析留出盲测比例（支持 "0.2" / "20%" / "0"，归一到 [0, 0.5]） */
+function parseHoldoutRatio(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.endsWith('%')) {
+    const n = parseNumberStrict(trimmed.slice(0, -1));
+    if (n === null || n < 0 || n > 50) return null;
+    return round4(n / 100);
+  }
+  const n = parseNumberStrict(trimmed);
+  if (n === null || n < 0 || n > 0.5) return null;
+  return round4(n);
+}
+
 /** 归一化节标题名称 */
 function normalizeSectionName(raw: string): string {
   const s = raw
@@ -369,6 +418,7 @@ function normalizeSectionName(raw: string): string {
     .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
   if (s === 'budget' || s === '预算') return 'budget';
   if (s === 'gates' || s === 'gate' || s === '门禁' || s === '门槛') return 'gates';
+  if (s === 'holdout' || s === '留出' || s === '盲测' || s === '封存留出') return 'holdout';
   if (
     s === 'hypotheses' ||
     s === 'hypothesis' ||
@@ -644,6 +694,8 @@ export function parseResearchProgram(markdown: string): ParseResearchProgramResu
   let explicitMode: AutoResearchMode | null = null;
   const budget: ResearchBudget = { ...DEFAULT_RESEARCH_BUDGET };
   const gates: ResearchGates = { ...DEFAULT_RESEARCH_GATES };
+  let holdoutRatio: number | undefined;
+  let holdoutBars: number | undefined;
   const rawHypotheses: string[] = [];
   let gridStrategyType: 'ma_cross' | 'momentum' | 'mean_reversion' | null = null;
   const gridParams: Record<string, number[]> = {};
@@ -722,6 +774,37 @@ export function parseResearchProgram(markdown: string): ParseResearchProgramResu
     const keyRaw = cleanLine.slice(0, colon).trim();
     const key = keyRaw.toLowerCase();
     const val = cleanLine.slice(colon + 1).trim();
+
+    // 留出盲测配置支持写在顶层、Budget、Gates 或独立 Holdout 节，降低声明门槛
+    if (
+      (key === 'holdoutratio' || key === 'holdout_ratio') &&
+      (section === 'root' || section === 'budget' || section === 'gates' || section === 'holdout')
+    ) {
+      const r = parseHoldoutRatio(val);
+      if (r === null) {
+        errors.push(`holdoutRatio 需位于 [0, 0.5]（或 0%~50%）：${val}`);
+      } else {
+        holdoutRatio = r > 0 ? r : undefined;
+      }
+      continue;
+    }
+    if (
+      (key === 'holdoutbars' || key === 'holdout_bars') &&
+      (section === 'root' || section === 'budget' || section === 'gates' || section === 'holdout')
+    ) {
+      const n = parseNumberStrict(val);
+      if (n === null || !Number.isInteger(n) || n < 0) {
+        errors.push(`holdoutBars 需为非负整数：${val}`);
+      } else {
+        holdoutBars = n > 0 ? n : undefined;
+      }
+      continue;
+    }
+
+    if (section === 'holdout') {
+      warnings.push(`已忽略未识别的 holdout 字段：${keyRaw}`);
+      continue;
+    }
 
     if (section === 'root' || section === 'objective') {
       if (key === 'name' || key === 'title') {
@@ -957,6 +1040,8 @@ export function parseResearchProgram(markdown: string): ParseResearchProgramResu
     gates,
     hypotheses: combined,
     ...(parameterGrid ? { parameterGrid } : {}),
+    ...(holdoutRatio !== undefined ? { holdoutRatio } : {}),
+    ...(holdoutBars !== undefined ? { holdoutBars } : {}),
   };
 
   return {
@@ -1281,23 +1366,25 @@ function buildPanelObservationsForExpression(
   expression: string,
   panel: AutoResearchPanelItem[],
   horizon: number,
+  entryPriceMode: ForwardReturnEntryPriceMode = 'close',
 ): FactorObservation[] {
   const ast = parseFactorExpression(expression);
   const obs: FactorObservation[] = [];
+  const minBars = horizon + (entryPriceMode === 'next_open' ? 1 : 0) + 5;
   for (const item of panel) {
     const { symbol, bars } = item;
-    if (!bars || bars.length < horizon + 5) continue;
+    if (!bars || bars.length < minBars) continue;
     const values = evaluateFactorSeries(ast, buildExpressionContext(bars));
-    for (let i = 0; i + horizon < bars.length; i += 1) {
+    for (let i = 0; i < bars.length; i += 1) {
       const value = values[i];
-      const base = bars[i].close;
-      const ahead = bars[i + horizon].close;
-      if (!Number.isFinite(value) || !(base > 0) || !(ahead > 0)) continue;
+      if (!Number.isFinite(value)) continue;
+      const fwd = computeForwardReturn(bars, i, horizon, entryPriceMode);
+      if (fwd === null) continue;
       obs.push({
         date: bars[i].date,
         symbol,
         value,
-        returns: { [horizon]: ahead / base - 1 },
+        returns: { [horizon]: fwd },
       });
     }
   }
@@ -1461,6 +1548,8 @@ export function computeProgramHash(program: ResearchProgram): string {
         gates: program.gates,
         hypotheses: program.hypotheses,
         parameterGrid: program.parameterGrid ?? null,
+        holdoutRatio: program.holdoutRatio ?? 0,
+        holdoutBars: program.holdoutBars ?? 0,
       }),
       'utf8',
     )
@@ -1476,6 +1565,252 @@ interface InputDataInfo {
 /** 把一根 K 线喂进哈希：字段顺序固定，数值用最短往返表示 */
 function hashBar(hash: ReturnType<typeof createHash>, bar: OHLCVData): void {
   hash.update(`${bar.date},${bar.open},${bar.high},${bar.low},${bar.close},${bar.volume}\n`);
+}
+
+function hashOhlcvBars(bars: OHLCVData[]): string {
+  const hash = createHash('sha256');
+  for (const bar of bars) hashBar(hash, bar);
+  return hash.digest('hex');
+}
+
+function hashFactorObservations(observations: FactorObservation[]): string {
+  const hash = createHash('sha256');
+  for (const o of observations) {
+    const periods = Object.keys(o.returns).sort((a, b) => Number(a) - Number(b));
+    hash.update(
+      `${o.date}|${o.symbol ?? ''}|${o.value}|${periods.map((p) => `${p}=${o.returns[Number(p)]}`).join(',')}\n`,
+    );
+  }
+  return hash.digest('hex');
+}
+
+function hashPanelBars(panel: AutoResearchPanelItem[]): string {
+  const hash = createHash('sha256');
+  for (const item of panel) {
+    hash.update(`#${item.symbol}\n`);
+    for (const bar of item.bars) hashBar(hash, bar);
+  }
+  return hash.digest('hex');
+}
+
+/** 校验并解析封存留出盲测配置（请求入参覆盖 program.md 声明；默认 0 关闭） */
+function resolveHoldoutConfig(
+  input: Pick<AutoResearchRunInputParams, 'holdoutRatio' | 'holdoutBars'>,
+  program: ResearchProgram,
+): { holdoutRatio: number; holdoutBars: number } {
+  if (input.holdoutRatio !== undefined) {
+    if (
+      typeof input.holdoutRatio !== 'number' ||
+      !Number.isFinite(input.holdoutRatio) ||
+      input.holdoutRatio < 0 ||
+      input.holdoutRatio > 0.5
+    ) {
+      throw new Error(`holdoutRatio 需为位于 [0, 0.5] 的有限数值：${String(input.holdoutRatio)}`);
+    }
+  }
+  if (input.holdoutBars !== undefined) {
+    if (
+      typeof input.holdoutBars !== 'number' ||
+      !Number.isInteger(input.holdoutBars) ||
+      input.holdoutBars < 0
+    ) {
+      throw new Error(`holdoutBars 需为非负整数：${String(input.holdoutBars)}`);
+    }
+  }
+  return {
+    holdoutRatio: input.holdoutRatio ?? program.holdoutRatio ?? 0,
+    holdoutBars: input.holdoutBars ?? program.holdoutBars ?? 0,
+  };
+}
+
+/** 计算留出窗口内已平仓交易的胜率（兼容预热期建仓、留出期平仓的跨边界持仓） */
+function computeHoldoutWinRate(
+  allTrades: { date: string; type: 'buy' | 'sell'; price: number }[],
+  holdoutStartDate: string,
+  costRate: number,
+): number {
+  let lastBuyPrice: number | null = null;
+  let sellCount = 0;
+  let winCount = 0;
+  for (const tr of allTrades) {
+    if (tr.type === 'buy') {
+      lastBuyPrice = tr.price;
+    } else if (tr.type === 'sell') {
+      if (tr.date >= holdoutStartDate) {
+        sellCount += 1;
+        if (
+          lastBuyPrice !== null &&
+          tr.price * (1 - costRate) - lastBuyPrice * (1 + costRate) > 0
+        ) {
+          winCount += 1;
+        }
+      }
+      lastBuyPrice = null;
+    }
+  }
+  return sellCount > 0 ? (winCount / sellCount) * 100 : 0;
+}
+
+/** 对最终胜出的策略假设在封存留出集上执行**唯一一次**盲测（借用开发集尾部预热，不回看留出集） */
+function evaluateStrategyHoldoutOnce(params: {
+  hypothesis: ResearchHypothesis;
+  devBars: OHLCVData[];
+  holdoutBars: OHLCVData[];
+  stockCode: string;
+  gates: ResearchGates;
+  ledgerOptions?: AutoResearchLedgerOptions;
+}): AutoResearchHoldoutEvaluation {
+  const { hypothesis, devBars, holdoutBars, stockCode, gates, ledgerOptions } = params;
+  const holdoutStartDate = holdoutBars[0].date;
+  const holdoutEndDate = holdoutBars[holdoutBars.length - 1].date;
+  const holdoutFingerprint = hashOhlcvBars(holdoutBars);
+
+  const periods = Object.values(hypothesis.params ?? {}).filter((v) => Number.isFinite(v) && v > 0);
+  const longest = periods.length > 0 ? Math.max(...periods) : 20;
+  const warmupCount = Math.min(devBars.length, Math.max(20, Math.ceil(longest) + 2));
+  const warmupBars = warmupCount > 0 ? devBars.slice(devBars.length - warmupCount) : [];
+  const evalBars = [...warmupBars, ...holdoutBars];
+
+  const strategy: StrategyConfig = {
+    name: hypothesis.label,
+    type: hypothesis.strategyType ?? 'ma_cross',
+    stockCode,
+    params: hypothesis.params ?? {},
+    startDate: holdoutStartDate,
+    endDate: holdoutEndDate,
+    costModel: 'a_share',
+  };
+
+  const bt = runBacktest(evalBars, strategy);
+  const holdoutCurve = bt.equityCurve.filter((p) => p.date >= holdoutStartDate);
+  const holdoutTrades = bt.trades.filter((t) => t.date >= holdoutStartDate);
+  const base = holdoutCurve[0]?.value ?? 100;
+  const normalized =
+    base > 0
+      ? holdoutCurve.map((p) => ({ date: p.date, value: (p.value / base) * 100 }))
+      : holdoutCurve;
+  const costRate = (A_SHARE_COST_MODEL.openRate + A_SHARE_COST_MODEL.closeRate) / 2;
+  const stats = computePerformance({
+    equityCurve: normalized,
+    trades: holdoutTrades,
+    costRate,
+  });
+
+  const sharpe = round4(stats.sharpeRatio);
+  const totalReturn = round2(stats.totalReturn);
+  const maxDrawdown = round2(stats.maxDrawdown);
+  const winRate = round2(computeHoldoutWinRate(bt.trades, holdoutStartDate, costRate));
+  const tradeCount = holdoutTrades.length;
+  const passed = sharpe > 0 && maxDrawdown <= gates.maxDrawdown;
+
+  const prior = countPriorHoldoutEvaluations(holdoutFingerprint, ledgerOptions);
+  const priorEvaluationsOnSameHoldout = prior.count;
+  const repeatedHoldoutWarning =
+    priorEvaluationsOnSameHoldout > 0
+      ? `留出盲测集（指纹 ${holdoutFingerprint.slice(0, 12)}）在台账中已被评估过 ${priorEvaluationsOnSameHoldout} 次，继续复用同一留出集将破坏样本外独立性，请更换全新时间段进行盲测验证。`
+      : undefined;
+
+  return {
+    sharpe,
+    totalReturn,
+    maxDrawdown,
+    winRate,
+    tradeCount,
+    startDate: holdoutStartDate,
+    endDate: holdoutEndDate,
+    barsCount: holdoutBars.length,
+    holdoutFingerprint,
+    evaluatedOnce: true,
+    passed,
+    priorEvaluationsOnSameHoldout,
+    ...(repeatedHoldoutWarning ? { repeatedHoldoutWarning } : {}),
+  };
+}
+
+/** 对最终胜出的因子假设在封存留出集上执行**唯一一次**盲测 */
+function evaluateFactorHoldoutOnce(params: {
+  hypothesis: ResearchHypothesis;
+  holdoutObservations?: FactorObservation[];
+  devPanel?: AutoResearchPanelItem[];
+  holdoutPanel?: AutoResearchPanelItem[];
+  gates: ResearchGates;
+  ledgerOptions?: AutoResearchLedgerOptions;
+}): AutoResearchHoldoutEvaluation | null {
+  const { hypothesis, holdoutObservations, devPanel, holdoutPanel, gates, ledgerOptions } = params;
+  const horizon = Math.max(1, Math.floor(hypothesis.params?.horizon ?? 5));
+
+  let evalObs: FactorObservation[] = [];
+  let holdoutFingerprint = '';
+  let startDate = '';
+  let endDate = '';
+  let barsCount = 0;
+
+  if (holdoutPanel && holdoutPanel.length > 0 && hypothesis.expression) {
+    holdoutFingerprint = hashPanelBars(holdoutPanel);
+    const holdoutDates = new Set<string>();
+    const combinedPanel: AutoResearchPanelItem[] = [];
+    const devBySymbol = new Map((devPanel ?? []).map((item) => [item.symbol, item.bars]));
+    for (const item of holdoutPanel) {
+      for (const b of item.bars) holdoutDates.add(b.date);
+      barsCount += item.bars.length;
+      const devBars = devBySymbol.get(item.symbol) ?? [];
+      const warmupCount = Math.min(devBars.length, Math.max(20, horizon + 10));
+      const warmup = warmupCount > 0 ? devBars.slice(devBars.length - warmupCount) : [];
+      combinedPanel.push({ symbol: item.symbol, bars: [...warmup, ...item.bars] });
+    }
+    const sortedDates = Array.from(holdoutDates).sort();
+    if (sortedDates.length === 0) return null;
+    startDate = sortedDates[0];
+    endDate = sortedDates[sortedDates.length - 1];
+    evalObs = buildPanelObservationsForExpression(
+      hypothesis.expression,
+      combinedPanel,
+      horizon,
+    ).filter((o) => holdoutDates.has(o.date));
+  } else if (holdoutObservations && holdoutObservations.length > 0) {
+    holdoutFingerprint = hashFactorObservations(holdoutObservations);
+    const sortedDates = Array.from(new Set(holdoutObservations.map((o) => o.date))).sort();
+    startDate = sortedDates[0];
+    endDate = sortedDates[sortedDates.length - 1];
+    barsCount = holdoutObservations.length;
+    evalObs = holdoutObservations;
+  } else {
+    return null;
+  }
+
+  if (evalObs.length < 4) return null;
+
+  const evaluated = evaluateFactorHypothesis(hypothesis, evalObs, undefined, 1);
+  const rets = evaluated.dailyReturnSeries;
+  const wins = rets.filter((r) => r > 0).length;
+  const winRate = rets.length > 0 ? round2((wins / rets.length) * 100) : 0;
+  const sharpe = round4(evaluated.metrics.sharpeRatio);
+  const totalReturn = round2(evaluated.metrics.totalReturn);
+  const maxDrawdown = round2(evaluated.metrics.maxDrawdown);
+  const passed = sharpe > 0 && maxDrawdown <= gates.maxDrawdown;
+
+  const prior = countPriorHoldoutEvaluations(holdoutFingerprint, ledgerOptions);
+  const priorEvaluationsOnSameHoldout = prior.count;
+  const repeatedHoldoutWarning =
+    priorEvaluationsOnSameHoldout > 0
+      ? `留出盲测集（指纹 ${holdoutFingerprint.slice(0, 12)}）在台账中已被评估过 ${priorEvaluationsOnSameHoldout} 次，继续复用同一留出集将破坏样本外独立性，请更换全新时间段进行盲测验证。`
+      : undefined;
+
+  return {
+    sharpe,
+    totalReturn,
+    maxDrawdown,
+    winRate,
+    tradeCount: 0,
+    startDate,
+    endDate,
+    barsCount,
+    holdoutFingerprint,
+    evaluatedOnce: true,
+    passed,
+    priorEvaluationsOnSameHoldout,
+    ...(repeatedHoldoutWarning ? { repeatedHoldoutWarning } : {}),
+  };
 }
 
 /**
@@ -1565,7 +1900,75 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
 
   const stockCode = (input.stockCode ?? '000001').trim() || '000001';
   const dryRun = input.dryRun === true;
+  const dryRunExcludedFromCumulativeTrials = dryRun;
+  const { holdoutRatio, holdoutBars } = resolveHoldoutConfig(input, program);
+  const holdoutEnabled = holdoutBars > 0 || holdoutRatio > 0;
+  // 若调用方通过请求参数覆盖了留出配置，将其写入有效计划再算 programHash，确保预注册指纹覆盖留出配置
+  if (input.holdoutRatio !== undefined || input.holdoutBars !== undefined) {
+    program = {
+      ...program,
+      ...(holdoutRatio > 0 ? { holdoutRatio } : { holdoutRatio: undefined }),
+      ...(holdoutBars > 0 ? { holdoutBars } : { holdoutBars: undefined }),
+    };
+    if (program.holdoutRatio === undefined) delete program.holdoutRatio;
+    if (program.holdoutBars === undefined) delete program.holdoutBars;
+  }
   const candidates = program.hypotheses;
+
+  // 封存留出切分（在任何候选评估开始之前执行）：所有候选迭代只见开发集，严禁触碰留出段
+  let devOhlcv: OHLCVData[] | undefined = input.ohlcv;
+  let holdoutOhlcv: OHLCVData[] = [];
+  let devObservations: FactorObservation[] | undefined = input.observations;
+  let holdoutObservations: FactorObservation[] = [];
+  let devPanel: AutoResearchPanelItem[] | undefined = input.panel;
+  let holdoutPanel: AutoResearchPanelItem[] = [];
+
+  if (holdoutEnabled) {
+    if (program.mode === 'strategy' && input.ohlcv && input.ohlcv.length > 0) {
+      const reserved =
+        holdoutBars > 0 ? holdoutBars : Math.max(1, Math.round(input.ohlcv.length * holdoutRatio));
+      if (input.ohlcv.length - reserved < 10 || reserved < 5) {
+        throw new Error(
+          `留出盲测切分失败：总 K 线 ${input.ohlcv.length} 根不足以保留开发集（至少 10 根）与留出集（至少 5 根，当前请求 ${reserved} 根）`,
+        );
+      }
+      const splitIdx = input.ohlcv.length - reserved;
+      devOhlcv = input.ohlcv.slice(0, splitIdx);
+      holdoutOhlcv = input.ohlcv.slice(splitIdx);
+    } else if (program.mode === 'factor') {
+      if (input.observations && input.observations.length > 0) {
+        const allDates = Array.from(new Set(input.observations.map((o) => o.date))).sort();
+        const reserved =
+          holdoutBars > 0 ? holdoutBars : Math.max(1, Math.round(allDates.length * holdoutRatio));
+        if (allDates.length - reserved < 6 || reserved < 3) {
+          throw new Error(
+            `因子留出盲测切分失败：截面交易日 ${allDates.length} 天不足以保留开发集（至少 6 天）与留出集（至少 3 天，当前请求 ${reserved} 天）`,
+          );
+        }
+        const holdoutStart = allDates[allDates.length - reserved];
+        devObservations = input.observations.filter((o) => o.date < holdoutStart);
+        holdoutObservations = input.observations.filter((o) => o.date >= holdoutStart);
+      } else if (input.panel && input.panel.length > 0) {
+        const minLen = Math.min(...input.panel.map((p) => p.bars.length));
+        const reserved =
+          holdoutBars > 0 ? holdoutBars : Math.max(1, Math.round(minLen * holdoutRatio));
+        if (minLen - reserved < 10 || reserved < 5) {
+          throw new Error(
+            `因子面板留出盲测切分失败：最短标的 K 线 ${minLen} 根不足以保留开发集（至少 10 根）与留出集（至少 5 根，当前请求 ${reserved} 根）`,
+          );
+        }
+        devPanel = input.panel.map((item) => ({
+          symbol: item.symbol,
+          bars: item.bars.slice(0, item.bars.length - reserved),
+        }));
+        holdoutPanel = input.panel.map((item) => ({
+          symbol: item.symbol,
+          bars: item.bars.slice(item.bars.length - reserved),
+        }));
+      }
+    }
+  }
+
   const dataInfo = describeInputData(input, program.mode);
   const programHash = computeProgramHash(program);
   // 试验计数只增（台账容量内）：先数出台账里同一标的、同一数据上已经试过多少次，本轮从该序号继续。
@@ -1590,6 +1993,15 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
   };
 
   if (candidates.length === 0) {
+    const emptySummary = {
+      totalCandidates: 0,
+      evaluated: 0,
+      kept: 0,
+      discarded: 0,
+      durationMs: Math.max(0, clock() - startMs),
+      stopReason: 'no_hypotheses' as AutoResearchStopReason,
+      robustnessGrade: null as RobustnessGrade | null,
+    };
     const runStub: AutoResearchRunRecord = {
       id: 'ar-empty',
       createdAt: new Date(startMs).toISOString(),
@@ -1602,15 +2014,10 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       registration,
       incumbent: null,
       iterations: [],
-      summary: {
-        totalCandidates: 0,
-        evaluated: 0,
-        kept: 0,
-        discarded: 0,
-        durationMs: Math.max(0, clock() - startMs),
-        stopReason: 'no_hypotheses',
-      },
+      summary: emptySummary,
       cscv: null,
+      monteCarlo: null,
+      holdoutEvaluation: null,
     };
     return {
       runId: runStub.id,
@@ -1619,12 +2026,15 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       mode: program.mode,
       stockCode,
       dryRun,
+      dryRunExcludedFromCumulativeTrials,
       ledgerSaved: false,
       registration,
       incumbent: null,
       iterations: [],
-      summary: runStub.summary,
+      summary: emptySummary,
       cscv: null,
+      monteCarlo: null,
+      holdoutEvaluation: null,
       markdownReport: renderAutoResearchRunMarkdown(runStub),
     };
   }
@@ -1676,8 +2086,8 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     } else if (hypothesis.kind === 'factor' || program.mode === 'factor') {
       const evaluated = evaluateFactorHypothesis(
         hypothesis,
-        input.observations,
-        input.panel,
+        devObservations,
+        devPanel,
         trialsSoFar,
       );
       rawMetrics = evaluated.metrics;
@@ -1685,12 +2095,12 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
       dsrInput = evaluated.dsrInput;
       if (benchmarkReturns.length === 0) benchmarkReturns = evaluated.benchmarkReturnSeries;
     } else {
-      if (!input.ohlcv || input.ohlcv.length < 10) {
+      if (!devOhlcv || devOhlcv.length < 10) {
         throw new Error('策略自主研究需要至少 10 根有效 OHLCV K 线数据');
       }
       const evaluated = evaluateStrategyHypothesis(
         hypothesis,
-        input.ohlcv,
+        devOhlcv,
         stockCode,
         program.gates,
         trialsSoFar,
@@ -1753,6 +2163,13 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     }
   }
 
+  // 块自助蒙特卡洛路径稳健性（仅对最终胜出者的开发期日收益序列评估）
+  const winnerSeries = bestIndex >= 0 ? evaluated[bestIndex].item.dailySeries : [];
+  const monteCarlo: MonteCarloRobustness | null =
+    bestIndex >= 0 && winnerSeries.length >= MIN_MONTE_CARLO_DAYS
+      ? runBlockBootstrapMonteCarlo(winnerSeries)
+      : null;
+
   const iterations: AutoResearchIterationRecord[] = evaluated.map(
     ({ item, metrics, failedGates }, i) => {
       const promoted = i === bestIndex;
@@ -1775,10 +2192,41 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
         reason,
         durationMs: item.durationMs,
         trialsSoFar: item.trialsSoFar,
+        ...(promoted && monteCarlo ? { robustnessGrade: monteCarlo.robustnessGrade } : {}),
       };
     },
   );
   const incumbent = bestIndex >= 0 ? iterations[bestIndex] : null;
+
+  // 封存留出盲测：全部候选开发筛选结束后，仅对最终胜出者执行唯一一次留出盲测。
+  // 防绕过纪律：dryRun=true 不落台账，绝不启封留出集（否则可通过无限演练无留痕反复窥视留出表现）。
+  let holdoutEvaluation: AutoResearchHoldoutEvaluation | null = null;
+  if (holdoutEnabled && !dryRun && incumbent !== null) {
+    if (
+      program.mode === 'strategy' &&
+      holdoutOhlcv.length > 0 &&
+      devOhlcv &&
+      incumbent.hypothesis.kind === 'strategy'
+    ) {
+      holdoutEvaluation = evaluateStrategyHoldoutOnce({
+        hypothesis: incumbent.hypothesis,
+        devBars: devOhlcv,
+        holdoutBars: holdoutOhlcv,
+        stockCode,
+        gates: program.gates,
+        ledgerOptions: input.ledgerOptions,
+      });
+    } else if (program.mode === 'factor') {
+      holdoutEvaluation = evaluateFactorHoldoutOnce({
+        hypothesis: incumbent.hypothesis,
+        holdoutObservations: holdoutObservations.length > 0 ? holdoutObservations : undefined,
+        devPanel,
+        holdoutPanel: holdoutPanel.length > 0 ? holdoutPanel : undefined,
+        gates: program.gates,
+        ledgerOptions: input.ledgerOptions,
+      });
+    }
+  }
 
   const kept = incumbent ? 1 : 0;
   const discarded = iterations.length - kept;
@@ -1792,6 +2240,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     discarded,
     durationMs: totalDurationMs,
     stopReason,
+    robustnessGrade: monteCarlo?.robustnessGrade ?? null,
   };
 
   const runPayload = {
@@ -1806,6 +2255,8 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     iterations,
     summary,
     cscv: finalCscv,
+    monteCarlo,
+    holdoutEvaluation,
   };
 
   const persisted = dryRun ? null : recordAutoResearchRun(runPayload, input.ledgerOptions);
@@ -1822,12 +2273,15 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
     mode: program.mode,
     stockCode,
     dryRun,
+    dryRunExcludedFromCumulativeTrials,
     ledgerSaved: persisted !== null,
     registration,
     incumbent,
     iterations,
     summary,
     cscv: finalCscv,
+    monteCarlo,
+    holdoutEvaluation,
     markdownReport: renderAutoResearchRunMarkdown(runRecord),
   };
 }

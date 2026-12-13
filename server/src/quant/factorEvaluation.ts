@@ -35,6 +35,47 @@ import {
 /** 一年的交易日数（用于年化 alpha） */
 const TRADING_DAYS_PER_YEAR = 252;
 
+/**
+ * 因子远期收益建仓价格口径：
+ * - `'close'`（默认，向后兼容）：t 日收盘价 → t+h 日收盘价；
+ * - `'next_open'`（消除 t 日收盘成交前视）：t+1 日开盘价 → t+1+h 日收盘价。
+ */
+export type ForwardReturnEntryPriceMode = 'close' | 'next_open';
+
+/**
+ * 计算单根 K 线在指定持有期与建仓口径下的远期收益率（小数，如 0.02 = +2%）。
+ * 越界或价格非正/非有限时返回 null。
+ */
+export function computeForwardReturn(
+  bars: readonly { open: number; close: number }[],
+  index: number,
+  horizon: number,
+  entryPriceMode: ForwardReturnEntryPriceMode = 'close',
+): number | null {
+  if (!Number.isInteger(index) || index < 0 || !Number.isInteger(horizon) || horizon < 1) {
+    return null;
+  }
+  if (entryPriceMode === 'next_open') {
+    const entryIdx = index + 1;
+    const exitIdx = index + 1 + horizon;
+    if (exitIdx >= bars.length) return null;
+    const base = bars[entryIdx]?.open;
+    const ahead = bars[exitIdx]?.close;
+    if (!(base > 0) || !(ahead > 0) || !Number.isFinite(base) || !Number.isFinite(ahead)) {
+      return null;
+    }
+    return ahead / base - 1;
+  }
+  const exitIdx = index + horizon;
+  if (exitIdx >= bars.length) return null;
+  const base = bars[index]?.close;
+  const ahead = bars[exitIdx]?.close;
+  if (!(base > 0) || !(ahead > 0) || !Number.isFinite(base) || !Number.isFinite(ahead)) {
+    return null;
+  }
+  return ahead / base - 1;
+}
+
 /** 单个因子观测：某标的在某日的因子值与其未来各持有期收益 */
 export interface FactorObservation {
   /** 交易日（YYYY-MM-DD） */

@@ -60,12 +60,41 @@ export interface DrawdownEpisode {
   durationDays: number;
 }
 
+export interface MonteCarloRobustness {
+  iterations: number;
+  blockSize: number;
+  seed: number;
+  sampleDays: number;
+  terminalReturn: {
+    p5: number;
+    p25: number;
+    p50: number;
+    p75: number;
+    p95: number;
+    mean: number;
+  };
+  maxDrawdown: {
+    p5: number;
+    p25: number;
+    p50: number;
+    p75: number;
+    p95: number;
+  };
+  probPositive: number;
+  probDrawdownOver20: number;
+  probDrawdownOver30: number;
+  robustnessGrade: 'A' | 'B' | 'C' | 'D' | 'F';
+  gradeReasons: string[];
+  summary: string;
+}
+
 export interface BacktestTearsheet {
   ratios: TearsheetRatios;
   underwater: { date: string; drawdownPct: number }[];
   rollingSharpe: { date: string; value: number }[];
   monthlyReturns: MonthlyReturnRow[];
   topDrawdowns: DrawdownEpisode[];
+  monteCarlo?: MonteCarloRobustness;
 }
 
 // 回测结果

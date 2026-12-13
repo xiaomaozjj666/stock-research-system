@@ -34,6 +34,8 @@ interface EChartProps {
 function EChart({ option, style, className, onChartReady, ariaLabel }: EChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ECharts | null>(null);
+  // 须在首个挂载 effect 之前声明：卸载清理会重置该 ref，前置声明让 React Compiler 正确识别为可变 ref
+  const prevOptionKeyRef = useRef<string | null>(null);
 
   // 初始化一次（挂载时）
   useEffect(() => {
@@ -63,7 +65,6 @@ function EChart({ option, style, className, onChartReady, ariaLabel }: EChartPro
   // 引用比较会反复触发全量 setOption 重绘；JSON 内容相同则跳过，内容变化才重绘。
   // option 为纯数据（无函数引用/循环），JSON 序列化开销（微秒级）远小于重绘开销。
   const optionKey = JSON.stringify(option);
-  const prevOptionKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (prevOptionKeyRef.current === optionKey) return;
     prevOptionKeyRef.current = optionKey;

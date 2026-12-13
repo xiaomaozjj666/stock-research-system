@@ -194,6 +194,80 @@ objective: composite
     expect(fallbackLimit.body.limit).toBe(20);
   });
 
+  it('POST /run 支持封存留出盲测 holdoutRatio/holdoutBars、蒙特卡洛评级、dryRun 标记与契约校验', async () => {
+    const bars = makeBars(180);
+    const md = `# 路由留出盲测
+objective: sharpe
+## Budget
+- maxIterations: 2
+- maxDurationMs: 10000
+## Gates
+- minWalkForwardRatio: 0
+- maxDrawdown: 90
+- minDsr: 0
+- minSamples: 20
+- requireCscvPass: false
+## Hypotheses
+- id: ma1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+- id: ma2 | type: ma_cross | params: shortPeriod=8, longPeriod=25
+`;
+    // 正式运行：启封一次性留出盲测并落盘，同时产出蒙特卡洛评级与 dryRunExcludedFromCumulativeTrials=false
+    const res1 = await request(app).post('/api/quant/autoresearch/run').send({
+      markdown: md,
+      stockCode: '600519',
+      ohlcv: bars,
+      holdoutRatio: 0.2,
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.body.dryRunExcludedFromCumulativeTrials).toBe(false);
+    expect(res1.body.monteCarlo).not.toBeNull();
+    expect(res1.body.summary.robustnessGrade).toBe(res1.body.monteCarlo.robustnessGrade);
+    expect(res1.body.holdoutEvaluation).not.toBeNull();
+    expect(res1.body.holdoutEvaluation.evaluatedOnce).toBe(true);
+    expect(res1.body.holdoutEvaluation.barsCount).toBe(36);
+    expect(res1.body.holdoutEvaluation.priorEvaluationsOnSameHoldout).toBe(0);
+    expect(res1.body.holdoutEvaluation.repeatedHoldoutWarning).toBeUndefined();
+
+    // 同一留出集再次运行：检出重复窥视告警
+    const res2 = await request(app).post('/api/quant/autoresearch/run').send({
+      markdown: md,
+      stockCode: '600519',
+      ohlcv: bars,
+      holdoutBars: 36,
+    });
+    expect(res2.status).toBe(200);
+    expect(res2.body.holdoutEvaluation.priorEvaluationsOnSameHoldout).toBe(1);
+    expect(res2.body.holdoutEvaluation.repeatedHoldoutWarning).toContain('已被评估过 1 次');
+
+    // dryRun 演练：透明标明不计入累计试验，且保持留出集封存
+    const dryRes = await request(app).post('/api/quant/autoresearch/run').send({
+      markdown: md,
+      stockCode: '600519',
+      ohlcv: bars,
+      holdoutRatio: 0.2,
+      dryRun: true,
+    });
+    expect(dryRes.status).toBe(200);
+    expect(dryRes.body.dryRunExcludedFromCumulativeTrials).toBe(true);
+    expect(dryRes.body.holdoutEvaluation).toBeNull();
+
+    // 非法 holdoutRatio / holdoutBars 均返回 400
+    expect(
+      (
+        await request(app)
+          .post('/api/quant/autoresearch/run')
+          .send({ markdown: md, ohlcv: bars, holdoutRatio: 0.8 })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app)
+          .post('/api/quant/autoresearch/run')
+          .send({ markdown: md, ohlcv: bars, holdoutBars: -5 })
+      ).status,
+    ).toBe(400);
+  });
+
   it('POST /run 支持因子模式（observations 与 panel）和 stockCode 真实拉取与模拟数据闸门', async () => {
     const observations = Array.from({ length: 60 }, (_, idx) => {
       const day = Math.floor(idx / 6) + 1;

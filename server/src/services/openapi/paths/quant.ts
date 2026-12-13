@@ -796,7 +796,18 @@ export const quantPaths = {
               required: ['symbol', 'bars'],
             },
           },
-          dryRun: { type: 'boolean', description: 'true=演练模式，不写入台账' },
+          dryRun: { type: 'boolean', description: 'true=演练模式，不写入台账（留出集保持封存）' },
+          holdoutRatio: {
+            type: 'number',
+            minimum: 0,
+            maximum: 0.5,
+            description: '可选：封存留出盲测尾部比例 ∈ [0, 0.5]（覆盖 program.md 中声明）',
+          },
+          holdoutBars: {
+            type: 'integer',
+            minimum: 0,
+            description: '可选：封存留出盲测固定尾部根数（优先级高于 holdoutRatio）',
+          },
         },
       }),
       responses: {

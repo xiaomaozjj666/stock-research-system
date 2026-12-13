@@ -1,3 +1,5 @@
+import type { MonteCarloRobustness } from './monteCarlo.js';
+
 // OHLCV 日K线数据
 export interface OHLCVData {
   date: string; // YYYY-MM-DD
@@ -26,6 +28,8 @@ export interface StrategyConfig {
    * - 未设置：按 commission/slippage 构造对称模型（历史行为）。
    */
   costModel?: 'a_share';
+  /** 是否为 ST / *ST 股（主板涨跌停收窄至 ±5%，注册制科创/创业板仍按 ±20%）；缺省 false */
+  isSt?: boolean;
   /**
    * 最新消息情绪叠加层（可选）：
    * - polarity ∈ [−1,1]，聚合极性（展示/旧口径用）；
@@ -116,6 +120,8 @@ export interface BacktestTearsheet {
   rollingSharpe: { date: string; value: number }[];
   monthlyReturns: MonthlyReturnRow[];
   topDrawdowns: DrawdownEpisode[];
+  /** 块自助蒙特卡洛路径稳健性评估（有效日收益 ≥ 20 天时自动计算） */
+  monteCarlo?: MonteCarloRobustness;
 }
 
 // 回测结果

@@ -45,4 +45,5 @@ Stock Research System 是面向 A 股的全栈投研平台，包含 Express API�
 
 - 覆盖 `server/` 的 API 与量化模块、`client/` 前端、MCP 适配器、审计日志与本地数据文件。
 - 服务默认绑定 `127.0.0.1` 且 API 不鉴权；改为 `0.0.0.0`、做内网穿透或公网部署前，必须设置 `API_AUTH_TOKEN`，并按需收紧 `ALLOWED_ORIGINS`、`TRUST_PROXY`（见 `.env.example` 的「启动与安全」）。
+- **Webhook SSRF 防线**（`server/src/utils/ssrfGuard.ts`、`server/src/services/alertWebhook.ts`）：`ALERT_WEBHOOK_URL`（含「设置」页持久化的地址）默认**失败关闭**——仅允许公网 `http/https`，拒绝 `localhost` / `.internal`、RFC1918 / 回环 / 链路本地（含 `169.254.169.254` 云元数据）/ CGNAT / IPv6 ULA / IPv4-mapped IPv6，对域名执行全量 DNS 解析逐址校验，且发包固定 `redirect: 'manual'` 禁止 3xx 跳转到内网。若确需推送到自建内网网关，须显式设置 `ALERT_WEBHOOK_ALLOW_PRIVATE=1` 放行。
 - 不覆盖：东方财富 / Tushare / Baostock 等上游数据的准确性与可用性、LLM 生成内容，以及投资收益。

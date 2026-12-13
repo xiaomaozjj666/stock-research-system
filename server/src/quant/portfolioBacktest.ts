@@ -79,6 +79,8 @@ export interface PortfolioBacktestOptions {
   topN?: number;
   /** 单边成本（基点 bps）：每次换仓按换手率 × costBps 计提（买+卖各一次） */
   costBps?: number;
+  /** 可选中国结算双边过户费率（默认 0，可传 A_SHARE_TRANSFER_FEE_RATE = 0.00001 按双边成交额加计） */
+  transferFeeRate?: number;
 }
 
 interface Panel {
@@ -137,6 +139,10 @@ export function runPortfolioBacktest(
   const topN = sanitizeInt(opts.topN, 5, 1);
   const costBps =
     opts.costBps !== undefined && Number.isFinite(opts.costBps) ? Math.max(0, opts.costBps) : 30;
+  const transferFeeRate =
+    opts.transferFeeRate !== undefined && Number.isFinite(opts.transferFeeRate)
+      ? Math.max(0, opts.transferFeeRate)
+      : 0;
 
   const panel = buildPanel(observations, barsBySymbol);
   const calendar = panel.calendar;
@@ -190,7 +196,7 @@ export function runPortfolioBacktest(
       if (!prevHoldings.includes(s)) boughtNotional += curW;
       else if (curW > prevW) boughtNotional += curW - prevW;
     }
-    const costDrag = -((soldNotional + boughtNotional) * costBps) / 10_000;
+    const costDrag = -(soldNotional + boughtNotional) * (costBps / 10_000 + transferFeeRate);
 
     // 本期收益：等权、t+1 开盘买 / t+1+h 开盘卖；成交日缺开盘价（停牌/数据缺失）
     // 的持仓按 0 收益剔除出分母

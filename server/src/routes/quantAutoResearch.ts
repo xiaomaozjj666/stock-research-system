@@ -221,12 +221,39 @@ router.post('/api/quant/autoresearch/run', quantLimiter, circuitBreakerGuard, as
       observations?: unknown;
       panel?: unknown;
       dryRun?: unknown;
+      holdoutRatio?: unknown;
+      holdoutBars?: unknown;
     };
 
     if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
       return res.status(400).json({ error: 'dryRun 需为布尔值（true=演练，不写台账）' });
     }
     const dryRun = body.dryRun === true;
+
+    let holdoutRatio: number | undefined;
+    if (body.holdoutRatio !== undefined) {
+      if (
+        typeof body.holdoutRatio !== 'number' ||
+        !Number.isFinite(body.holdoutRatio) ||
+        body.holdoutRatio < 0 ||
+        body.holdoutRatio > 0.5
+      ) {
+        return res.status(400).json({ error: 'holdoutRatio 需为位于 [0, 0.5] 的有限数值' });
+      }
+      holdoutRatio = body.holdoutRatio;
+    }
+
+    let holdoutBars: number | undefined;
+    if (body.holdoutBars !== undefined) {
+      if (
+        typeof body.holdoutBars !== 'number' ||
+        !Number.isInteger(body.holdoutBars) ||
+        body.holdoutBars < 0
+      ) {
+        return res.status(400).json({ error: 'holdoutBars 需为非负整数' });
+      }
+      holdoutBars = body.holdoutBars;
+    }
 
     let markdown = DEFAULT_RESEARCH_PROGRAM_MD;
     if (body.markdown !== undefined) {
@@ -306,6 +333,8 @@ router.post('/api/quant/autoresearch/run', quantLimiter, circuitBreakerGuard, as
       observations,
       panel,
       dryRun,
+      ...(holdoutRatio !== undefined ? { holdoutRatio } : {}),
+      ...(holdoutBars !== undefined ? { holdoutBars } : {}),
     });
 
     auditToolCall(
