@@ -17,6 +17,7 @@ import {
   type AutoResearchPanelItem,
 } from '../quant/autoResearch.js';
 import {
+  getAutoResearchArchivedCounters,
   listAutoResearchRuns,
   renderAutoResearchLedgerMarkdown,
   summarizeAutoResearchLedger,
@@ -369,11 +370,12 @@ router.get('/api/quant/autoresearch/ledger', metaLimiter, (req, res) => {
     const limit = Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), 200) : 20;
     const items = listAutoResearchRuns({ limit });
     const summary = summarizeAutoResearchLedger();
+    const { counters: archivedCounters } = getAutoResearchArchivedCounters();
     res.json({
       limit,
       items,
       summary,
-      markdown: renderAutoResearchLedgerMarkdown(items),
+      markdown: renderAutoResearchLedgerMarkdown(items, archivedCounters),
     });
   } catch (error) {
     logger.error('AutoResearch ledger error', {

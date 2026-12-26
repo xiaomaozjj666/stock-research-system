@@ -20,6 +20,7 @@ import {
   countPriorAutoResearchTrials,
   countPriorHoldoutEvaluations,
   listAutoResearchRuns,
+  MAX_AUTO_RESEARCH_RUNS,
   recordAutoResearchRun,
   resetAutoResearchLedgerCache,
   type AutoResearchRunInput,
@@ -1442,6 +1443,216 @@ ${PERMISSIVE_GATES_MD}## Hypotheses
         }),
       ).toThrow('台账不可读');
       // 原文件未被覆盖
+      expect(fs.readFileSync(tamperedPath, 'utf-8')).toBe(payload);
+    }
+  });
+
+  it('超出 MAX_AUTO_RESEARCH_RUNS（205 次运行）淘汰旧记录后，DSR 多重检验校正与 budget.maxCumulativeTrials 依然严格生效', () => {
+    const ledgerPath = path.join(tmpDir, 'monotonic-dsr-budget-205.json');
+    const freshLedgerPath = path.join(tmpDir, 'monotonic-dsr-fresh.json');
+    const ohlcv = makeSyntheticOhlcv(220);
+    const dataRange = {
+      start: ohlcv[0].date,
+      end: ohlcv[ohlcv.length - 1].date,
+      points: ohlcv.length,
+    };
+
+    // 真实写入 205 条运行（每条评估 2 次，共 410 次历史试验），最旧 5 条真正从 items 淘汰进 archivedCounters
+    const totalSeedRuns = MAX_AUTO_RESEARCH_RUNS + 5;
+    for (let i = 0; i < totalSeedRuns; i += 1) {
+      const saved = recordAutoResearchRun(
+        {
+          programName: `seed-run-${i}`,
+          objective: 'sharpe',
+          mode: 'strategy',
+          stockCode: '600519',
+          budget: { maxIterations: 2, maxDurationMs: 10_000 },
+          gates: { ...DEFAULT_RESEARCH_GATES },
+          registration: {
+            programHash: '1'.repeat(64),
+            candidateIds: ['h1', 'h2'],
+            dataFingerprint: '2'.repeat(64),
+            dataRange,
+            priorTrials: i * 2,
+            cumulativeTrials: (i + 1) * 2,
+          },
+          incumbent: null,
+          iterations: [],
+          summary: {
+            totalCandidates: 2,
+            evaluated: 2,
+            kept: 0,
+            discarded: 2,
+            durationMs: 1,
+            stopReason: 'completed',
+          },
+          cscv: null,
+        },
+        { ledgerPath },
+      );
+      expect(saved).not.toBeNull();
+    }
+
+    resetAutoResearchLedgerCache();
+    expect(listAutoResearchRuns({ ledgerPath, limit: 300 })).toHaveLength(MAX_AUTO_RESEARCH_RUNS);
+    expect(
+      countPriorAutoResearchTrials(
+        { mode: 'strategy', stockCode: '600519', dataRange },
+        { ledgerPath },
+      ),
+    ).toEqual({ trials: totalSeedRuns * 2, degraded: false });
+
+    // 1) DSR 校正验证：必须使用完整累计试验数 410 + 2 = 412，而非淘汰回落后的 400 + 2
+    const evalMd = `# DSR 跨淘汰校验
+objective: sharpe
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+- id: h2 | type: ma_cross | params: shortPeriod=8, longPeriod=25
+`;
+    const afterEviction = runAutoResearch({
+      program: evalMd,
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath },
+    });
+    const onFresh = runAutoResearch({
+      program: evalMd,
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath: freshLedgerPath },
+    });
+    expect(afterEviction.registration.priorTrials).toBe(410);
+    expect(afterEviction.registration.cumulativeTrials).toBe(412);
+    expect(afterEviction.iterations[0].metrics.dsr).toBeLessThan(onFresh.iterations[0].metrics.dsr);
+
+    // 2) budget.maxCumulativeTrials 严格生效：若被淘汰的 10 次试验丢失，priorTrials 会掉到 400 并放行全部 3 个候选
+    const budgetCapMd = `# 累计预算跨淘汰拦截
+objective: sharpe
+## Budget
+- maxIterations: 10
+- maxDurationMs: 10000
+- maxCumulativeTrials: 411
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20
+- id: b | type: ma_cross | params: shortPeriod=6, longPeriod=24
+- id: c | type: ma_cross | params: shortPeriod=8, longPeriod=30
+`;
+    const capped1 = runAutoResearch({
+      program: budgetCapMd,
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(capped1.registration.priorTrials).toBe(410);
+    expect(capped1.summary.evaluated).toBe(1);
+    expect(capped1.summary.stopReason).toBe('budget_trials');
+    expect(capped1.registration.cumulativeTrials).toBe(411);
+
+    const capped0 = runAutoResearch({
+      program: budgetCapMd.replace('maxCumulativeTrials: 411', 'maxCumulativeTrials: 410'),
+      stockCode: '600519',
+      ohlcv,
+      dryRun: true,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(capped0.summary.evaluated).toBe(0);
+    expect(capped0.summary.stopReason).toBe('budget_trials');
+  });
+
+  it('超过 MAX_AUTO_RESEARCH_RUNS（205 条）淘汰早期留出运行后，countPriorHoldoutEvaluations 与重复窥视告警依然严格触发', () => {
+    const ledgerPath = path.join(tmpDir, 'monotonic-holdout-205.json');
+    const ohlcv = makeSyntheticOhlcv(200);
+    const md = `# 留出跨淘汰防重复窥视
+objective: sharpe
+holdout_bars: 40
+${PERMISSIVE_GATES_MD}## Hypotheses
+- id: h1 | type: ma_cross | params: shortPeriod=5, longPeriod=20
+- id: h2 | type: momentum | params: lookback=15, buyThreshold=2, sellThreshold=-2
+`;
+
+    // 第 1 次正式运行：记录留出盲测指纹
+    const first = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(first.holdoutEvaluation).not.toBeNull();
+    expect(first.holdoutEvaluation!.priorEvaluationsOnSameHoldout).toBe(0);
+    expect(first.holdoutEvaluation!.repeatedHoldoutWarning).toBeUndefined();
+    const fp = first.holdoutEvaluation!.holdoutFingerprint;
+
+    // 写入 205 条其它标的运行，彻底把第 1 条留出运行挤出 200 条 items 窗口
+    for (let i = 0; i < MAX_AUTO_RESEARCH_RUNS + 5; i += 1) {
+      recordAutoResearchRun(
+        {
+          programName: `filler-${i}`,
+          objective: 'sharpe',
+          mode: 'strategy',
+          stockCode: '000001',
+          budget: { maxIterations: 1, maxDurationMs: 10_000 },
+          gates: { ...DEFAULT_RESEARCH_GATES },
+          incumbent: null,
+          iterations: [],
+          summary: {
+            totalCandidates: 1,
+            evaluated: 1,
+            kept: 0,
+            discarded: 1,
+            durationMs: 1,
+            stopReason: 'completed',
+          },
+          cscv: null,
+        },
+        { ledgerPath },
+      );
+    }
+
+    resetAutoResearchLedgerCache();
+    const retained = listAutoResearchRuns({ ledgerPath, limit: 300 });
+    expect(retained).toHaveLength(MAX_AUTO_RESEARCH_RUNS);
+    expect(retained.some((r) => r.holdoutEvaluation?.holdoutFingerprint === fp)).toBe(false);
+    expect(countPriorHoldoutEvaluations(fp, { ledgerPath })).toEqual({
+      count: 1,
+      degraded: false,
+    });
+
+    // 第 207 次运行复用同一留出段：即使第 1 条记录已被淘汰，仍必须准确检出重复窥视并告警
+    const second = runAutoResearch({
+      program: md,
+      stockCode: '600519',
+      ohlcv,
+      ledgerOptions: { ledgerPath },
+    });
+    expect(second.holdoutEvaluation).not.toBeNull();
+    expect(second.holdoutEvaluation!.holdoutFingerprint).toBe(fp);
+    expect(second.holdoutEvaluation!.priorEvaluationsOnSameHoldout).toBe(1);
+    expect(second.holdoutEvaluation!.repeatedHoldoutWarning).toContain('已被评估过 1 次');
+    expect(second.markdownReport).toContain('留出重复窥视告警');
+  });
+
+  it('篡改 archivedCounters 时 runAutoResearch 严格 fail-closed 并拒绝覆盖原文件', () => {
+    for (const payload of [
+      '{"items":[],"archivedCounters":null}',
+      '{"items":[],"archivedCounters":{"archivedRuns":-1,"trialBuckets":[],"holdoutEvaluations":{}}}',
+    ]) {
+      const tamperedPath = path.join(
+        tmpDir,
+        `tampered-archived-${Math.random().toString(36).slice(2, 8)}.json`,
+      );
+      fs.writeFileSync(tamperedPath, payload, 'utf-8');
+      resetAutoResearchLedgerCache();
+      expect(() =>
+        runAutoResearch({
+          program: `# 归档防篡改\nobjective: sharpe\n${PERMISSIVE_GATES_MD}## Hypotheses\n- id: a | type: ma_cross | params: shortPeriod=5, longPeriod=20\n`,
+          stockCode: '600519',
+          ohlcv: makeSyntheticOhlcv(100),
+          ledgerOptions: { ledgerPath: tamperedPath },
+        }),
+      ).toThrow('台账不可读');
       expect(fs.readFileSync(tamperedPath, 'utf-8')).toBe(payload);
     }
   });

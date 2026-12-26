@@ -1971,7 +1971,7 @@ export function runAutoResearch(input: AutoResearchRunInputParams): AutoResearch
 
   const dataInfo = describeInputData(input, program.mode);
   const programHash = computeProgramHash(program);
-  // 试验计数只增（台账容量内）：先数出台账里同一标的、同一数据上已经试过多少次，本轮从该序号继续。
+  // 试验计数严格只增（跨台账容量淘汰持久化归档）：先数出台账里同一标的、同一数据上已经试过多少次，本轮从该序号继续。
   // 台账不可读时 fail-closed——把「读不出历史」当成「历史 0 次」会同时放宽 DSR 与累计预算。
   const priorInfo = countPriorAutoResearchTrials(
     { mode: program.mode, stockCode, dataRange: dataInfo.range },
